@@ -1,0 +1,160 @@
+# Design: subagent card
+
+Status: draft for owner review. Date: 2026-12-02. A feature of its own, next to the presentation design in [design.md](design.md) and the [Business inbox](business-inbox.md).
+
+## Why
+
+When Lumi hands work to subagents with `delegate_task`, the owner sees nothing in Telegram between Lumi's short "started in the background" answer and the turn in which the results come back. Asked in chat on 2026-12-02 whether Telegram offers something convenient for showing subagents, Lumi proposed one editable card per task with buttons, updated from runtime events without an extra model call, and argued that it must not depend on a skill:
+
+> Скилл снова оставит отображение зависимым от того, вспомнила ли я выполнить нужные действия. [...] даже если я вызвала delegate_task напрямую, карточка должна появиться сама.
+
+The owner accepted that direction after it was checked against Hermes ("Звучит норм") and added a requirement:
+
+> И еще давай добавим автоматом пины карточки на время активности сабагента
+
+## What the owner sees
+
+- When Lumi starts subagents in a turn of a private chat, one card message appears in that chat and topic. It has one row per subagent: what it was asked to do, its state, and for a running one what it is doing now (the current tool, the number of model calls, how long ago it last did something).
+- The card is edited in place as subagents start, work and end; it never adds messages. It keeps changing after Lumi's answer while background subagents run.
+- While at least one of its subagents runs, the card is pinned in the chat, without a notification. When the last one ends, the bot unpins it. Pins the bot did not make are left alone.
+- A row's details (the full task, the role, the current tool, the running time) are in a block the owner opens and closes in the client. Opening it sends nothing to the bot.
+- A Stop button under the card stops all of its running subagents; with several running, each also has a Stop of its own (slice 2).
+- When a subagent ends, its row shows how: done, failed, stopped, stalled, or never started. "Done" means the subagent returned a result. What Lumi makes of it comes, as today, as her own message in the turn Hermes starts with the results.
+- No card in groups, channels, scheduled runs or other surfaces.
+
+A mock-up of the shape (the wording is open, Q1):
+
+```
+Subagents: 2 running, 1 done
+[+] working  Find sources on X                (web_search, 7 calls, 3 s ago)
+[+] working  Read the attached documents      (read_file, 4 calls, 12 s ago)
+[+] done     Check the figures
+[Stop all] [Stop: Find sources] [Stop: Read the documents]
+```
+
+## Acceptance
+
+Live, as for the presentation rows: `vtadevbot`, production Telegram, the owner's iOS client, the private chat. A passing test is not acceptance.
+
+| Row | Behaviour | Slice |
+|---|---|---|
+| S1 | Lumi starts 2 to 3 subagents in the background: one card appears in the turn's chat and topic, one row per subagent, and the rows change state with no new message | 1 |
+| S2 | The card keeps changing after Lumi's answer until every row is final, and each final state matches how that subagent ended (done, failed, stopped, stalled) | 1 |
+| S3 | The card is pinned from its first subagent's start to its last one's end, with no notification; a message the owner pinned before is still pinned afterwards | 1 |
+| S4 | With `delegation.gateway_mode: inline` the card works during the turn and the preview (design.md, row 6) is still shown | 1 |
+| S5 | A gateway restart while subagents run leaves the card in a final state and not pinned | 1 |
+| S6 | A row's details open and close in the client; nothing reaches the bot | 1 |
+| S7 | Stop all: the card shows the running rows as stopping at once; each ends as stopped; Lumi gets the interrupted results as Hermes delivers them | 2 |
+| S8 | Stop on one row stops that subagent only | 2 |
+| S9 | A second tap on Stop, a tap on a card whose subagents all ended, or a tap by a user the bot does not admit changes nothing and gets a short notice | 2 |
+
+The live run also records what the docs leave open (What Telegram offers): whether the pin leaves a service message, where a pin shows in a private chat's topic, and whether an edit of the card closes a details block the owner opened.
+
+## What exists today
+
+Verified in `hermes-agent@28ef6e4`:
+
+- `delegate_task` builds every child on the parent agent's thread (`tools/delegate_tool.py:723`), then either runs them inside the turn ("inline") or hands them to the background pool and returns a handle at once (`tools/delegate_tool_dispatch.py:544-552`). Under the default `delegation.gateway_mode: auto`, a messaging platform whose interim assistant messages are on runs them in the background (`tools/delegate_tool_config.py:120-134`). This plugin registers display tier `high`, which has them on (`gateway/display_config.py:42-45`), and homelab sets no `delegation` option, so Lumi's delegations in Telegram run in the background today. A full background pool runs the batch inline instead (`tools/delegate_tool_dispatch.py:519-526`).
+- `subagent_start` fires once per child as it is built, synchronously on the parent's thread (`tools/delegate_tool.py:394-402`; Hermes bounds only the hooks it lists, `hermes_cli/plugins_dispatch.py:26-49`). Its arguments: `parent_session_id`, `parent_turn_id`, `parent_subagent_id`, `child_session_id`, `child_subagent_id`, `child_role`, `child_goal`. It runs inside the `delegate_task` call, so Hermes' session context names the turn's platform, chat, topic, profile and message, as it does for this plugin's tools (`hermes_telegram/turn.py`, `Turn.current`).
+- `subagent_stop` fires once per child when its unit is finalized, which is after every child of the unit has ended, on the thread that ran the unit (`tools/delegate_tool_results.py:361-391,431`; `hermes_cli/plugins_dispatch.py:62`). Its arguments: `parent_session_id`, `parent_turn_id`, `child_session_id`, `child_role`, `child_summary`, `child_status`, `tool_call_history`, `duration_ms`. It has no `child_subagent_id`; `child_session_id` joins it to `subagent_start`.
+- `subagent_stop` does not fire when the stall monitor force-finalizes a background unit (`tools/async_delegation.py:1248`), when a unit's worker raises (`:876`), when a unit is cancelled before it starts (`:891`), or for children released unstarted because a detached-only batch could not detach (`tools/delegate_tool_dispatch.py:536-541`). In the last case `subagent_start` has fired already.
+- Live state is in two registries of the gateway process. `tools.delegate_tool_registry.list_active_subagents()` lists running children by `subagent_id` with `delegation_id`, `goal`, `status`, `started_at`, `tool_count` and `last_tool` (`tools/delegate_tool_registry.py:215`; the record at `tools/delegate_tool_child_run.py:439-451`, `last_tool` at `tools/delegate_tool_progress.py:439`). A child is listed from the moment it starts running, not from when it is built. `tools.async_delegation.list_async_delegations()` lists background units with their `status`, `seconds_since_progress` and the activity of each child (`tools/async_delegation.py:1281`); `get_durable_delegation` reads a unit's stored record (`:639`). `/agents` prints both, on request only (`gateway/slash_commands_status.py:503-553`).
+- Stopping: `interrupt_subagent(subagent_id)` stops one child at its next step (`tools/delegate_tool_registry.py:133`); a background unit whose children stopped completes as interrupted, and its result comes back as a new turn. `/stop` stops the session's background units only when no turn of the session is running (`gateway/slash_commands.py:482-487`); during a turn it stops the turn, and background units ignore the parent's interrupt (`tools/delegate_tool_dispatch.py:143`).
+- A background unit's result comes back as an internal event in the same session (`gateway/wake.py:160`), whose metadata names no delegation.
+- Children's progress events reach a platform only during the parent's turn (`gateway/run_turn_progress.py:222`), and this plugin turns tool progress off (`display_overrides`, `hermes_telegram/plugin.py`). After the turn nothing about a background subagent reaches the chat until its result.
+- A gateway shutdown interrupts background units as resumable (`gateway/run_shutdown.py:1686-1689`). Whether a resumed child fires `subagent_start` again is not verified.
+- Plugins register hooks with `ctx.register_hook` (`hermes_cli/plugins_context.py:799`).
+
+## What Telegram offers
+
+From core.telegram.org/bots/api, Bot API 10.5 (2026-11-22), and core.telegram.org/bots/faq:
+
+- `editMessageText` edits text and rich messages (`rich_message`) and sets their inline keyboard (`reply_markup`). Slice 6 already edits rich messages this way (`MessagesMixin.edit_text`).
+- A rich message takes an inline keyboard and has an expandable block, `<details>` (RichBlockDetails, `is_open`), which the client opens. Limits: 32768 characters, 500 blocks.
+- `pinChatMessage`: "In private chats and channel direct messages chats, all non-service messages can be pinned." No right is listed for private chats. "Notifications are always disabled in channels and private chats." There is no topic parameter.
+- `unpinChatMessage` without `message_id` unpins "the most recent pinned message (by sending date)", which can be the owner's own. The card is always unpinned by its message id.
+- The FAQ asks a bot to send at most about one message per second per chat; editing has no documented limit. A refusal carries `retry_after`.
+- Not documented: whether a pin in a private chat leaves a service message, how a pin shows in a private chat's topic, and whether an edit keeps a details block open.
+
+## Model
+
+A card is one bot message that shows the top-level subagents of one parent turn. The adapter is its only writer; the hooks and the refresh only report to it.
+
+- Card: the bot that sent it, the profile, the chat, the topic, the parent's session and turn (`parent_session_id`, `parent_turn_id`), the message id once sent, whether the bot has pinned it and not yet unpinned it, and its rows in start order. Before its message exists a card is found by the parent's session and turn; afterwards also by chat and message id.
+- Row: `subagent_id` (from `subagent_start`, the row's identity), `child_session_id`, the task (`child_goal`), the role, `delegation_id` once the child runs, the state, start and end times, the last tool and the number of model calls.
+
+Row states, each final one terminal:
+
+| State | Entered when |
+|---|---|
+| `queued` | `subagent_start` fired; the child is not running yet |
+| `working` | the child is in the live registry |
+| `stopping` | Stop was pressed for it and it is still in the registry (slice 2) |
+| `ended` | the child left the live registry; how it ended is not known yet |
+| `done`, `failed`, `stopped`, `stalled` | final: `child_status` of `subagent_stop` (`completed`; `failed`, `error`, `timeout`; `interrupted`), or else the unit's terminal status (`stalled`; a crashed unit is `failed`) |
+| `not_started` | final: the child never ran, its unit ended without it, or nothing about it is left after a restart |
+
+A report for a row already final is ignored, so a hook that fires twice, a refresh that races a hook or a late `subagent_stop` after a forced finalization changes nothing. A card is active while any of its rows is not final.
+
+Cases this model decides:
+
+- Two turns of the same chat delegate at once: two cards, each pinned while it is active.
+- A batch of three where one child ends early: that row goes to `ended`, then to its final state when the unit is finalized.
+- A child that delegates further: its children have a `parent_subagent_id` and get no rows; the row's activity is the child's own.
+- The pool is full and the batch runs inline: the same card, in the turn.
+- The owner deletes the card: the next edit is refused as not found, the card is dropped and no pin is left to undo.
+- The owner unpins the card: the bot never pins a card twice, so it stays unpinned; the final unpin of an unpinned message counts as done.
+
+## How it works
+
+### Card and pin (slice 1)
+
+- The plugin registers `subagent_start` and `subagent_stop`. A hook reads the turn from Hermes' session context, as the tools do, and acts only in a turn the adapter admitted as a human Telegram turn in a private chat (`HumanTurnsMixin`), the same turns that get a preview. Rows are made for top-level children only (`parent_subagent_id` empty). A hook hands its report to the gateway's loop and returns at once: `subagent_start` blocks the delegation until it returns, and no Telegram call is awaited on that thread.
+- `subagent_stop` finds its row by `child_session_id`; a child no card holds is ignored.
+- The first row of a turn sends the card to the turn's chat and topic, as a rich message, and pins it by its message id with `disable_notification`. A card is not an agent tool's message: it does not count towards the turn's cap. During a turn it removes the preview's draft like any other message, and the preview shows again after it (design.md, Turn lifecycle).
+- While a card is active, the adapter reads `list_active_subagents()` and `list_async_delegations()` every 10 seconds and right after each hook, updates the rows and edits the card when its text changed. A flood refusal holds the card's edits for `retry_after`. These reads are how a row learns that its child runs, what it does, and how a unit ended that `subagent_stop` does not report.
+- A `queued` row whose child is not in the registry after 60 seconds, and whose unit is not running, is `not_started`.
+- When the last row is final, the card is edited once more, its buttons are removed, and it is unpinned by its message id.
+- Cards are kept in `telegram_subagent_cards.json` under the Hermes home, at most 200, the oldest final one dropped first. On start the adapter settles every card still active: a row whose unit has a stored terminal record takes that status, every other unfinished row is `not_started`, and the card is edited and unpinned. A child that Hermes resumes after the restart appears on a new card, if its `subagent_start` fires again (not verified).
+- The card's text: a heading with the counts, then one `<details>` block per row. The block's summary is the state and the task clipped to one line; its body is the full task, the role, the current tool, the model calls and the running time. A task is shown as text, prepared as any rich answer is (rich.py), so the model's words cannot add buttons or markup. More than 20 rows show the first 20 and the count of the rest.
+- If Telegram refuses the rich card, the card goes as an ordinary message without details blocks, as other rich sends do.
+
+### Stop (slice 2)
+
+- The card gets Stop all, and a Stop per running row when more than one runs. The buttons use the callback tokens of slice 4, bound to the card's message, topic and profile; a tap is admitted as any tap is (`_actor_admitted`), in private chats only.
+- Stop all calls `interrupt_subagent` for every `working` row and sets it to `stopping`; a row's Stop does the same for that row. The card is edited at once. Stop is not an event for the agent: no `[button]` message is sent. Lumi learns of it from the interrupted results, as Hermes delivers them.
+- A tap on a row that is no longer running, on a card that is no longer active, or a repeated tap gets "already stopped" or "this card is finished" and changes nothing.
+
+### Coupling
+
+The plugin starts to depend on four more Hermes names that are not a plugin API: `list_active_subagents`, `interrupt_subagent`, `list_async_delegations`, `get_durable_delegation`, and on the arguments of both hooks. They join the list of contracts diffed on every Hermes upgrade (README, Upgrading Hermes). If upstream adds `child_subagent_id` to `subagent_stop` and fires it for stalled and crashed units, the refresh can do less; it is not needed now.
+
+## Slices
+
+1. Card and pin: hooks, store, refresh, the rich card with details blocks, pin and unpin, settling after a restart. Rows S1 to S6.
+2. Stop: Stop all and per-row Stop, their taps and notices. Rows S7 to S9.
+
+## Decisions and open questions
+
+Decided by the owner, 2026-12-02:
+
+1. The card comes from Hermes' delegation lifecycle inside this plugin, not from a skill: it appears however Lumi delegates ("Звучит норм").
+2. The card is pinned automatically while its subagents are active ("давай добавим автоматом пины карточки на время активности сабагента").
+
+Chosen in this design; the owner may change them on review:
+
+3. One card per parent turn, not one per subagent, per `delegate_task` call or per topic. Nested subagents get no rows.
+4. Details are collapsible blocks the client opens, not a Details button, so opening them costs no round trip and no edit.
+5. The card shows states, never a subagent's summary: a returned result is Lumi's to check and report.
+6. The bot pins a card once when it sends it and unpins it once at the end, always by message id. It never pins again and never touches other pins.
+
+Open, for the owner:
+
+- Q1. The card's language: Russian, like Lumi's answers, or English, like the plugin's other notices ("This choice has expired") and Hermes' "Stopped"?
+- Q2. Delegations in turns the owner did not start, for example the turn Hermes starts with earlier results: a card or not? The default here is no, as for the preview.
+- Q3. If a pin leaves a "pinned" service message in the chat, keep it or have the bot delete it? Telegram does not document it for private chats; row S3 shows it.
+- Q4. "Lumi checked and accepted the result" as a state of the card: Hermes has no event for it, and the result's turn names no delegation. The default here is no such state; Lumi's own message is the acceptance.
+
+## Out of scope
+
+Groups and channels, a Mini App, a bot or topic per subagent, steering a subagent from the card, subagents' summaries in the card, a model call to describe progress, cards for scheduled runs, and changes to Hermes.
