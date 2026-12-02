@@ -6,8 +6,10 @@ a temporary bubble that lives about 30 s, disappears when the bot sends a messag
 (``can_stop``) whose press arrives as the ``stopped_message_generation`` update. Each frame is the status in
 a ``<tg-thinking>`` block, then the part of the answer not yet in the chat.
 
-- ``thinking``: ``on_processing_start`` of a message from an admitted user shows ``Contemplating...``
-  (row 6); the agent's ``telegram_status`` replaces it (``set_preview_status``).
+- ``thinking``: ``on_processing_start`` of a message from an admitted user shows ``Думаю...`` and binds the
+  turn's token (docs/design-status.md); from then on the status line follows the turn's work
+  (``hermes_telegram/status.py``): the tool running now, a model error or retry, an approval wait, with the
+  agent's ``telegram_status`` as a headline beside it (``set_preview_status``) and the agent's plan under it.
 - ``streaming``: Hermes' stream consumer calls ``send_draft`` with the partial answer (row 7). A frame is
   sent again before the draft expires, while the turn runs.
 - ``final``: Hermes pauses typing (one flag per chat) right before it delivers a turn's final
@@ -34,6 +36,7 @@ and channels have no drafts and no preview; a private chat streamed by editing m
 
 import asyncio
 import contextvars
+import functools
 import html
 import logging
 import secrets
@@ -45,13 +48,14 @@ from typing import Any, Optional
 from gateway.platforms.base import SendResult
 
 from . import rich
+from . import status as statusline
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_STATUS = "Contemplating..."
-STATUS_MAX = 120
+DEFAULT_STATUS = statusline.DEFAULT_LINE
 DRAFT_LIFETIME = 30.0  # sendRichMessageDraft: "a temporary 30-second preview"
-REFRESH_SECS = 20.0
+REFRESH_SECS = 10.0  # also how often the elapsed time on the status line moves
+STATUS_FRAME_GAP = 1.0  # a status change waits this long after the previous frame
 RESHOW_DELAY = 1.0  # after a message during the turn
 _KEEPALIVE_TICK = 2.0
 _FRAME_CHARS = rich.MAX_CHARS - 1024  # room for the status block
@@ -75,7 +79,11 @@ class Preview:
     metadata: dict[str, Any]
     draft_id: int
     draft_ids: set[int] = field(default_factory=set)  # every draft this turn showed
-    status: str = DEFAULT_STATUS
+    headline: str = ""  # the agent's telegram_status
+    state: statusline.LiveState = field(default_factory=lambda: statusline.LiveState(time.monotonic()))
+    plan: tuple[statusline.PlanItem, ...] = ()  # the agent's todo_list, as last written in this turn
+    token: Optional[statusline.TurnToken] = None
+    status_frame_due: bool = False
     text: str = ""  # the stream's current segment, as the agent wrote it
     sealed: list[str] = field(default_factory=list)  # prepared text of the segment already in the chat
     pause_pending: bool = False  # Hermes paused typing in this chat: the next message here may be the final
@@ -88,6 +96,10 @@ class Preview:
     last_push: float = 0.0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     tasks: set[asyncio.Task] = field(default_factory=set)
+
+    @property
+    def line(self) -> str:
+        return self.state.line(self.headline, time.monotonic())
 
     @property
     def live(self) -> bool:
@@ -110,9 +122,13 @@ def _key(chat_id: Any, thread_id: Any) -> tuple[str, Optional[str]]:
     return str(chat_id), (str(thread_id) if thread_id else None)
 
 
-def frame_markdown(status: str, body: str) -> str:
-    """A frame: the status in a thinking block, then ``body`` (prepared Markdown) when there is one."""
+def frame_markdown(status: str, body: str, plan: str = "") -> str:
+    """A frame: the status in a thinking block, the plan (a task list) right under it, then ``body``
+    (prepared Markdown) when there is one."""
     head = f"<tg-thinking>{html.escape(status, quote=False)}</tg-thinking>"
+    if plan:
+        # A blank line first: in GFM the custom-tag HTML block runs until one, and would swallow the list.
+        head = f"{head}\n\n{plan}"
     if not body.strip():
         return head
     if len(body) > _FRAME_CHARS:
@@ -164,6 +180,7 @@ class PreviewMixin:
 
     def _close_preview(self, preview: Preview) -> None:
         preview.closed = True
+        statusline.release(preview.token)
         self._cancel_tasks(preview)
 
     def _admitted_user(self, chat_id: Any, thread_id: Any, user_id: Any, user_name: Any = None) -> bool:
@@ -176,6 +193,8 @@ class PreviewMixin:
 
     async def on_processing_start(self, event: Any) -> None:
         await super().on_processing_start(event)
+        # No preview, no turn token: what this event runs must not reach an earlier turn's preview.
+        statusline.unbind()
         source = getattr(event, "source", None)
         message_id = getattr(event, "message_id", None) or getattr(source, "message_id", None)
         chat_type = str(getattr(source, "chat_type", "") or "").lower()
@@ -194,6 +213,7 @@ class PreviewMixin:
                           metadata=dict(_thread_metadata_for_event(event) or {}), draft_id=draft_id,
                           draft_ids={draft_id})
         self._previews()[key] = preview
+        preview.token = statusline.bind(functools.partial(self._on_status_event, preview))
         self.__dict__["_hermes_telegram_preview_loop"] = asyncio.get_running_loop()
         await self._push_frame(preview)
         self._spawn(preview, self._keep_alive(preview))
@@ -207,6 +227,9 @@ class PreviewMixin:
             if preview is not None and preview.message_id == str(message_id):
                 self._previews().pop(key, None)
                 self._close_preview(preview)
+        failures = statusline.take_failures()
+        if failures:
+            logger.warning("[%s] %d status event(s) failed and were not shown", self.name, failures)
         await super().on_processing_complete(event, outcome)
 
     # --- frames ------------------------------------------------------------------------------------------
@@ -250,8 +273,9 @@ class PreviewMixin:
     async def _send_rich_frame(self, preview: Preview, body: str, kwargs: dict[str, Any]) -> str:
         from .harvested.adapter_module import normalize_telegram_chat_id
 
+        markdown = frame_markdown(preview.line, body, statusline.plan_markdown(preview.plan))
         payload = {"chat_id": normalize_telegram_chat_id(preview.chat_id), "draft_id": preview.draft_id,
-                   "rich_message": {"markdown": frame_markdown(preview.status, body)}, "can_stop": True, **kwargs}
+                   "rich_message": {"markdown": markdown}, "can_stop": True, **kwargs}
         try:
             return OK if await self._bot.do_api_request("sendRichMessageDraft", api_kwargs=payload) else TRANSIENT
         except Exception as exc:
@@ -266,7 +290,8 @@ class PreviewMixin:
             return REFUSED
         from .harvested.adapter_module import normalize_telegram_chat_id
 
-        text = f"{preview.status}\n\n{rich.plain_source(body)}".strip()
+        head = "\n".join(part for part in (preview.line, statusline.plan_plain(preview.plan)) if part)
+        text = f"{head}\n\n{rich.plain_source(body)}".strip()
         try:
             # can_stop is Bot API 10.3, newer than python-telegram-bot 22.8: passed as an extra argument.
             sent = await self._bot.send_message_draft(
@@ -357,6 +382,10 @@ class PreviewMixin:
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:
         thread_id = self._metadata_thread_id(metadata)
+        if self._heartbeat_beside_preview(chat_id, thread_id, metadata):
+            # The preview's elapsed time replaces Hermes' "still working" message (docs/design-status.md, owner
+            # decision 5). No message id: the gateway has nothing to edit and tries again at its next beat.
+            return SendResult(success=True)
         preview = await self._before_message(chat_id, thread_id, content)
         if (preview is not None and (metadata or {}).get("expect_edits")
                 and not self._is_sealed_head(content)):
@@ -394,12 +423,43 @@ class PreviewMixin:
     # --- what the agent and the user do -----------------------------------------------------------------
 
     async def set_preview_status(self, chat_id: str, thread_id: Optional[str], status: str) -> bool:
-        """``telegram_status``: the preview's status line from now on; True when a preview shows it."""
+        """``telegram_status``: the headline of the preview's status line from now on; True when a preview
+        shows it."""
         preview = self._preview(chat_id, thread_id)
         if preview is None or not preview.live:
             return False
-        preview.status = status.strip()[:STATUS_MAX] or DEFAULT_STATUS
+        preview.headline = statusline.headline(status)
         return await self._push_frame(preview) == OK
+
+    def _heartbeat_beside_preview(self, chat_id: Any, thread_id: Any, metadata: Optional[dict[str, Any]]) -> bool:
+        """A send of Hermes' long-running heartbeat to a chat and topic whose preview is live."""
+        if not (metadata or {}).get("_interim_send"):
+            return False
+        preview = self._preview_for_send(chat_id, thread_id)
+        return preview is not None and preview.live and statusline.sent_by_heartbeat()
+
+    def _on_status_event(self, preview: Preview, event: statusline.StatusEvent) -> None:
+        """An event of the preview's turn, on the gateway loop (``status.bind``)."""
+        if not preview.live:
+            return
+        if isinstance(event, statusline.PlanWritten):
+            items = statusline.parse_plan(event.result)
+            if items is None or items == preview.plan:
+                return
+            preview.plan = items
+        elif not preview.state.apply(event, time.monotonic()):
+            return
+        if not preview.status_frame_due:
+            preview.status_frame_due = True
+            self._spawn(preview, self._status_frame(preview))
+
+    async def _status_frame(self, preview: Preview) -> None:
+        """One frame for the status changes so far, no sooner than ``STATUS_FRAME_GAP`` after the last frame."""
+        try:
+            await asyncio.sleep(max(0.0, preview.last_push + STATUS_FRAME_GAP - time.monotonic()))
+        finally:
+            preview.status_frame_due = False
+        await self._push_frame(preview)
 
     def _register_handlers(self, app: Any) -> None:
         super()._register_handlers(app)

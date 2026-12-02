@@ -17,6 +17,12 @@ for _name in list(os.environ):
         del os.environ[_name]
 os.environ["HOME"] = str(_SESSION_HOME)
 os.environ["HERMES_HOME"] = str(_SESSION_HOME / ".hermes")
+# Hermes' locale catalogs: the installed package has none, and Hermes reads them from its source tree or, in
+# sealed packaging such as the host's Nix build, from HERMES_BUNDLED_LOCALES (agent/i18n.py _locales_dir). The
+# status line reads Hermes' Russian tool verbs from them (hermes_telegram/status.py ``label``).
+_LOCALES = Path(__file__).resolve().parents[1] / ".cache" / "hermes-agent" / "locales"
+if _LOCALES.is_dir():
+    os.environ["HERMES_BUNDLED_LOCALES"] = str(_LOCALES)
 
 
 def pytest_unconfigure(config: object) -> None:

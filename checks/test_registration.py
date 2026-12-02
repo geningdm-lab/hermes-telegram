@@ -51,6 +51,12 @@ class _Ctx:
     def register_cli_command(self, name: str, *args: Any, **kwargs: Any) -> None:
         self.cli_commands = [*getattr(self, "cli_commands", []), name]
 
+    def register_middleware(self, kind: str, callback: Any) -> None:
+        self.middleware = [*getattr(self, "middleware", []), kind]
+
+    def register_hook(self, name: str, callback: Any) -> None:
+        self.hooks = [*getattr(self, "hooks", []), name]
+
 
 def _registered(register_fn) -> dict[str, Any]:
     ctx = _Ctx()

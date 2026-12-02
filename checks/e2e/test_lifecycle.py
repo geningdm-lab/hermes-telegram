@@ -1,5 +1,5 @@
 """Slice 3 end to end: the preview of a turn, from the first status to its final answer, Stop or failure
-(rows 6 to 10 and 17).
+(rows 7 to 10 and 17; row 6, as docs/design-status.md amends it, is in test_status_gateway.py).
 
 A real gateway child with this plugin, a fake model scripted per inbound, and the Bot API stand-in of
 checks/e2e/standin.py. ``rig`` runs turns without streaming (and with the terminal, for approvals);
@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from checks.e2e.rig import C, rig_fixtures, tool_call
+from checks.e2e.rig import C, rig_fixtures
 from tests.fakes.fake_llm_provider import ToolCall
 from tests.fakes.platforms._standin import wait_until
 
@@ -51,10 +51,6 @@ def _frame_text(call: Any) -> str:
     return str((call.params.get("rich_message") or {}).get("markdown") or call.params.get("text") or "")
 
 
-def _status(call: Any) -> str:
-    found = re.search(r"<tg-thinking>(.*?)</tg-thinking>", _frame_text(call), re.DOTALL)
-    return found.group(1) if found else ""
-
 
 def _text(call: Any) -> str:
     return C.norm(str(call.params.get("text") or (call.params.get("rich_message") or {}).get("markdown") or ""))
@@ -64,9 +60,6 @@ def _words(text: str, prefix: str) -> list[str]:
     return re.findall(rf"\b{prefix}\d{{3,5}}\b", text)
 
 
-def _distinct(values: list[str]) -> list[str]:
-    return [v for i, v in enumerate(values) if i == 0 or v != values[i - 1]]
-
 
 def test_the_gateway_asks_telegram_for_stop_presses(rig):
     # Telegram delivers only the update kinds a bot asks for; PTB 22.8's list predates the Stop button.
@@ -74,22 +67,6 @@ def test_the_gateway_asks_telegram_for_stop_presses(rig):
     assert polls, "the gateway never polled with an update list"
     assert "stopped_message_generation" in polls[-1].params["allowed_updates"]
     assert "message" in polls[-1].params["allowed_updates"]  # PTB's own kinds are still asked for
-
-
-def test_the_preview_reads_contemplating_then_the_status_the_agent_set_last(rig):
-    # Row 6.
-    token, aid = "lc-status", "A-lc-status"
-    first = tool_call(rig, "lcs1", "telegram_status", {"text": "Reading the report..."})
-    second = tool_call(rig, "lcs2", "telegram_status", {"text": "Writing the summary..."})
-    rig.director.script(token, first, second, C.answer(aid, "summary done"))
-    user = rig.fresh_user()
-    chat = _Chat(rig, user)
-    inbound = rig.drv.dm(f"summarise it [in:{token}]", user_id=user)
-    C.wait_reply(rig, inbound.chat_id, aid)
-    frames = chat.frames()
-    assert _distinct([_status(f) for f in frames]) == [
-        "Contemplating...", "Reading the report...", "Writing the summary..."], [_frame_text(f) for f in frames]
-    assert all(f.params.get("can_stop") is True for f in frames), "a frame without the Stop button"
 
 
 def test_an_approval_during_the_preview_stays_visible_and_the_preview_comes_back_under_it(rig, tmp_path):

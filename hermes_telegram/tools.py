@@ -402,14 +402,15 @@ async def telegram_send(args: dict[str, Any], **_: Any) -> str:
 STATUS_SCHEMA: dict[str, Any] = {
     "name": "telegram_status",
     "description": (
-        "Set the status line of the preview the user sees in this Telegram chat while you work; it reads "
-        "\"Contemplating...\" until you set one, and shows the text you set last. Use a short phrase about what you "
-        "are doing now, such as \"Reading the report...\". It sends no message and does not count towards the "
-        "limit of extra messages."),
+        "Set the headline of the status line the user sees in this Telegram chat's preview while you work. The "
+        "preview already shows on its own what you are doing now (the tool running, a model retry, an approval "
+        "wait); the headline says what the work is for, in the user's terms, such as \"Проверяю доставку на твой "
+        "адрес\". One short line, no commands, paths or quotes from mail or files. It lasts until you set another "
+        "or the turn ends, sends no message and does not count towards the limit of extra messages."),
     "parameters": {
         "type": "object",
         "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 120,
-                                "description": "The status line, at most 120 characters."}},
+                                "description": "The headline, at most 120 characters."}},
         "required": ["text"],
     },
 }
