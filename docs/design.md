@@ -249,6 +249,8 @@ How slice 4 does it (`hermes_telegram/buttons.py`, `hermes_telegram/actions.py`,
 
 States of the preview of one turn in a private chat: `thinking`, then `streaming`, then exactly one of `final`, `stopped` or `failed`.
 
+The status line and the plan under it are designed in [design-status.md](design-status.md), which amends row 6.
+
 - `thinking`: when processing starts, the adapter sends a rich draft with a `<tg-thinking>` block, the status text (`Contemplating...` or the last `telegram_status`) and `can_stop`.
 - `streaming`: the gateway's stream consumer calls `send_draft` with the partial answer; the draft shows the status and the partial text (row 7). A draft lives about 30 s, so the adapter refreshes it before that while the turn runs, even with nothing new.
 - `final`: the answer is sent as described above. Sending a message removes the draft (row 8).

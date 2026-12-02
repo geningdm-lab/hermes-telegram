@@ -427,3 +427,60 @@ Review: Codex `gpt-6.2-astra`, effort `high`, scope `branch:origin/main` at `070
 | [P2] Keep private record details out of the acceptance report | check details give kinds and counts (`_shape`); link questions name the candidate only, the URLs stay on the terminal; the dry run asserts no id in what is asked (mutation-checked) |
 | [P2] Make a retained connection usable on the next run | B1 asks to remove vtadevbot first if it is there, so adding it announces the connection; BL ends by removing it |
 | [P3] Preserve the gateway's retention settings in the CLI reader | the reader keeps the two `HERMES_TELEGRAM_INBOX_*` overrides the gateway gets |
+
+## Live status design, PR #20
+
+Review: Codex `gpt-6.2-astra`, effort `high`, scope `branch:origin/main` at `5705a0d`, 2026-12-02 (docs/design-status.md, design only). Twenty findings; the fixes are in `59509c6`, together with the owner's answers to the three open questions.
+
+| Finding | Resolution |
+|---|---|
+| [P1] Keep preview updates off the tool authorization path | Accepted in part, see Disputed. The design states the residual risk of `pre_tool_call` (thread start, suppression after a timeout) and S12 asks only that the callbacks do no work and leave outcomes unchanged |
+| [P1] Bind updates to an admitted turn, not an optional reply anchor | Accepted: no message id, no update; the turn's id is the bound turn event's for a queued follow-up; the preview keeps its message id and profile; slice 1 tests a queued follow-up, an automatic resume and a cron run |
+| [P1] Treat a disabled or different profile as a negative routing test | Accepted: S11 expects no update from a profile that does not enable the plugin, tested with the shared bot and a separate one |
+| [P1] Define which plan text is safe to publish | Accepted: S1 covers what the plugin derives; plan items and the headline are the agent's text for the user, the hint and the tool description ask for steps without commands, paths or quotes; items capped at 80 characters and escaped |
+| [P2] Correct the callback thread and timeout contract per hook | Accepted: observer, caller-thread and policy hooks are told apart; callbacks only hand off |
+| [P2] Base S2 on the agent's actual bridge dispatch sequence | Accepted: the "fires twice" claim was wrong; a valid `tool_call` is unwrapped at parse time |
+| [P2] Correct the comparison with the existing live-status channel | Accepted: `tool.started` carries the unwrapped name; the channel's real limits (finished phrase with arguments by default, no topic, call or agent) are stated |
+| [P2] Track actual human approval waits until the last one settles | Accepted: `on_human_input_*` of kind `approval`, by request id |
+| [P2] Distinguish a retryable error from an actual retry | Accepted: an error says only that; a retry is shown from `pre_api_request` with `retry_count` above 0 |
+| [P2] Reconcile read-only todo calls with S8 | Accepted: only a successful write shows or changes the plan; a clear removes it |
+| [P2] Budget the plan without displacing the streamed answer | Accepted: three items (owner decision 6), 80 characters each, the plain frame keeps 3500 characters for the answer, the plan stays out of `Preview.text` |
+| [P2] Scope running-call identity to its agent and request | Accepted: calls keyed by session, turn and call id; calls without an id counted, the default line when the count cannot be trusted |
+| [P2] Do not infer parenthood from an unrecognized child session ID | Accepted: `is_delegated_child_context()` marks a subagent's calls |
+| [P2] Specify which transitions coalesced frames must show | Accepted: a frame shows the state when built; frames pass the preview's existing fence |
+| [P2] Replace the superseded row 6 assertion in the regression gate | Accepted: slice 1 replaces that check in `checks/e2e/test_lifecycle.py` |
+| [P2] Separate proposed display choices from acceptance requirements | The elapsed time is the owner's decision 5; the 10 s refresh that makes it move is author's choice 10; the plan sentence in the hint is now information only (choice 9) |
+| [P2] Scope tool visibility to runtimes that emit the selected events | Accepted: the Codex runtime's native items are out of scope, the line reads `Думаю...` with its time |
+| [P3] Use labels that are true without inspecting arguments | Accepted: `telegram_send` is `Отправляю в чат`; unknown tools are `Использую инструмент` |
+| [P3] Distinguish profile language from the shared friendly-label flag | Accepted: verbs are read with `t(..., lang="ru")`, past both the profile's language and the process-wide flag |
+| [P3] Give S13 a live frame that contains a line break | Accepted: S14 has a separate two-line probe draft sent by the acceptance kit |
+
+### Disputed
+
+[P1] Keep preview updates off the tool authorization path, the part asking for a non-vetoing start notification. At the pin, the only non-vetoing start signal a plugin gets is the gateway's `set_status_text` (`gateway/run_turn_progress.py:280`): a finished phrase in the profile's language, with the call's arguments unless `display.live_status: verb`, for a chat without its topic, with no call id or agent. It cannot serve S1 (no arguments), S7 (subagents), S11 (the turn's topic) or parallel calls. `pre_tool_call` with a callback that does no work leaves only Hermes' own guard, under which every notify-only observer of the hook, Hermes' outbound webhooks included (`agent/outbound_webhooks.py:1`), can block a tool. The design states that risk for the owner (decision 7). Reopens if the owner prefers the weaker non-vetoing channel, or if a Hermes upgrade adds a non-vetoing tool-start hook.
+
+### Re-review of the fixes
+
+Codex, same model and effort, at `28db0ce`, 2026-12-02. Fifteen findings; the design was revised in the next commit. Three of them changed its mechanism: the live state now comes from tool execution middleware instead of `pre_tool_call`, events find their turn through a token bound in `on_processing_start` instead of the message id, and the heartbeat is recognised by the Hermes function that sends it instead of its text. That also resolves the dispute above: middleware is the non-vetoing source the first review asked for.
+
+| Finding | Resolution |
+|---|---|
+| [P1] S12 misses a tool veto that requires neither a timeout nor a failed worker | Accepted: `pre_tool_call` is gone; tool execution middleware has no call-identity gate, and a failure in it is skipped (`hermes_cli/middleware.py:162`) |
+| [P1] An admitted DM can still lose every automatic update | Accepted: the turn token does not read the message id, so a DM moved into a new topic is matched; S11 names the case. The same cleared id is the likely cause of the `telegram_*` tools' "background" refusals, recorded in the design as a separate fix |
+| [P1] The profile check accepts a differently profiled child when both profiles enable the plugin | Accepted: each home loads its own copy of the plugin, so another profile's copy has its own token variable and registry; slice 1 tests two enabled profiles |
+| [P1] The heartbeat filter can silently discard content the owner needs | Accepted: the heartbeat is recognised by its sender, `_run_agent_notify_long_running`, read from the calling frames; a clarify explanation with the same words is sent, and a `generic` beat is recognised |
+| [P1] A successful merge can publish plan text that predates the user-visible authoring hint | Disputed, see below |
+| [P2] S5 misses real retries and lacks its success signal | Accepted: any request after an error is a retry; `post_api_request` clears |
+| [P2] S6 can tell the owner to answer a prompt that never arrived | Accepted: the line says `Жду подтверждения`, true whether or not the prompt arrived |
+| [P2] The running-call rule can remove the wrong tool and has no one-frame bound | Accepted: one entry per middleware invocation, removed by its own `finally`; no one-frame promise |
+| [P2] S12 requires lock-free, I/O-free callbacks while the design requires synchronous exception logging | Accepted: callbacks count failures and do not log; the loop logs the count once per turn |
+| [P2] S9 treats an explicit null as a write | Accepted: a write is `todos` being a list |
+| [P2] The acceptance rows still demand incompatible frames | Accepted: precedence is stated, and rows assert the next frame built while a state holds |
+| [P2] The live regression gate still expects `Contemplating...`, and its failure fixture cannot produce a plan | Accepted: slice 2 amends rows 6 and 8 in the kit and adds a failure scenario after a plan write |
+| [P3] Decision 6 lacks expected output at the plan boundaries and in plain drafts | Accepted: the window at both ends is specified; plain drafts use Hermes' markers, `[~]` for dropped |
+| [P3] A production headline can already create the two-line frame reserved for S14 | Accepted: whitespace runs become one space before the cap |
+| [P3] The review log miscounts the findings and misidentifies the timer decision | Accepted: twenty findings; decision 5 and choice 10 told apart |
+
+#### Disputed
+
+[P1] A successful merge can publish plan text that predates the user-visible authoring hint. A preview is seen only by the user of the private chat whose turn it shows, the admitted user the agent is working for. A merged-back item was written by the agent for a task in that same chat, so drawing it shows that user the agent's own words about their own task, as an earlier answer would. The rule against arguments and mail content governs what the plugin derives on its own (S1), and the plugin derives nothing from a plan item. Recorded as author's choice 8 for the owner. Reopens if the owner wants items from earlier turns hidden, or if a preview can be seen by anyone but that user.
