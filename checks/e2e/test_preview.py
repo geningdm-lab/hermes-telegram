@@ -88,6 +88,23 @@ async def test_a_cron_report_during_the_turn_arrives_and_the_preview_comes_back_
     assert len(_frames(sender)) == before + 1
 
 
+async def test_after_a_message_the_preview_comes_back_under_a_new_draft_that_stop_still_stops(sender):
+    # Live run of docs/design-status.md, row S6: iOS showed nothing under the bot's approval card, where the
+    # preview came back with the draft id that card had ended. Bug: a reshown frame, or a later stream frame,
+    # under an ended draft id.
+    adapter = sender.adapter
+    await adapter.on_processing_start(_event(adapter))
+    await adapter.send_draft(CHAT, 77, "the stream's own draft")
+    await adapter.send(CHAT, "Daily report: all green", metadata={"job_id": "j1"})
+    await asyncio.sleep(0.4)
+    again = str(_frames(sender)[-1].params["draft_id"])
+    assert again not in {str(c.params["draft_id"]) for c in _frames(sender)[:-1]}, "the preview kept an ended id"
+    await adapter.send_draft(CHAT, 77, "the stream's own draft, grown")
+    assert str(_frames(sender)[-1].params["draft_id"]) == again, "the stream went back to the ended draft"
+    await _stop(sender, int(again))
+    assert adapter._preview(CHAT).stopped, "a Stop on the new draft did not stop the turn"
+
+
 async def test_after_stop_a_cron_report_arrives_and_no_preview_comes_back(sender):
     await sender.adapter.on_processing_start(_event(sender.adapter))
     draft = next(iter(sender.adapter._preview(CHAT).draft_ids))

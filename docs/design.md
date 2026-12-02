@@ -249,13 +249,15 @@ How slice 4 does it (`hermes_telegram/buttons.py`, `hermes_telegram/actions.py`,
 
 States of the preview of one turn in a private chat: `thinking`, then `streaming`, then exactly one of `final`, `stopped` or `failed`.
 
+The status line and the plan under it are designed in [design-status.md](design-status.md), which amends row 6.
+
 - `thinking`: when processing starts, the adapter sends a rich draft with a `<tg-thinking>` block, the status text (`Contemplating...` or the last `telegram_status`) and `can_stop`.
 - `streaming`: the gateway's stream consumer calls `send_draft` with the partial answer; the draft shows the status and the partial text (row 7). A draft lives about 30 s, so the adapter refreshes it before that while the turn runs, even with nothing new.
 - `final`: the answer is sent as described above. Sending a message removes the draft (row 8).
 - `stopped`: Telegram sends `stopped_message_generation` with the chat, topic and `draft_id`. The adapter maps the draft to its session and dispatches `/stop` through the gateway's normal command path, which interrupts a running or hung agent (`gateway/slash_commands.py:430`). Then it sends "Stopped" and the partial text, if any (row 9).
 - `failed`: on a failed processing outcome the adapter sends one failure message (row 10).
 
-Any message the bot sends during a turn, such as an approval prompt or a cron report, removes the draft. The adapter shows the draft again after it, so the preview and the other message both stay (row 17).
+Any message the bot sends during a turn, such as an approval prompt or a cron report, removes the draft. The adapter shows the draft again after it, under a new draft id, so the preview and the other message both stay (row 17). The new id is a finding of a later live run: iOS did not show a draft again under the bot's message when it kept its id (docs/design-status.md, Slices, 2).
 
 Drafts exist only in private chats. Groups and channels keep the typing indicator and the final answer; they are out of scope (PRD).
 

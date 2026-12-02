@@ -427,3 +427,122 @@ Review: Codex `gpt-6.2-astra`, effort `high`, scope `branch:origin/main` at `070
 | [P2] Keep private record details out of the acceptance report | check details give kinds and counts (`_shape`); link questions name the candidate only, the URLs stay on the terminal; the dry run asserts no id in what is asked (mutation-checked) |
 | [P2] Make a retained connection usable on the next run | B1 asks to remove vtadevbot first if it is there, so adding it announces the connection; BL ends by removing it |
 | [P3] Preserve the gateway's retention settings in the CLI reader | the reader keeps the two `HERMES_TELEGRAM_INBOX_*` overrides the gateway gets |
+
+## Live status design, PR #20
+
+Review: Codex `gpt-6.2-astra`, effort `high`, scope `branch:origin/main` at `5705a0d`, 2026-12-02 (docs/design-status.md, design only). Twenty findings; the fixes are in `59509c6`, together with the owner's answers to the three open questions.
+
+| Finding | Resolution |
+|---|---|
+| [P1] Keep preview updates off the tool authorization path | Accepted in part, see Disputed. The design states the residual risk of `pre_tool_call` (thread start, suppression after a timeout) and S12 asks only that the callbacks do no work and leave outcomes unchanged |
+| [P1] Bind updates to an admitted turn, not an optional reply anchor | Accepted: no message id, no update; the turn's id is the bound turn event's for a queued follow-up; the preview keeps its message id and profile; slice 1 tests a queued follow-up, an automatic resume and a cron run |
+| [P1] Treat a disabled or different profile as a negative routing test | Accepted: S11 expects no update from a profile that does not enable the plugin, tested with the shared bot and a separate one |
+| [P1] Define which plan text is safe to publish | Accepted: S1 covers what the plugin derives; plan items and the headline are the agent's text for the user, the hint and the tool description ask for steps without commands, paths or quotes; items capped at 80 characters and escaped |
+| [P2] Correct the callback thread and timeout contract per hook | Accepted: observer, caller-thread and policy hooks are told apart; callbacks only hand off |
+| [P2] Base S2 on the agent's actual bridge dispatch sequence | Accepted: the "fires twice" claim was wrong; a valid `tool_call` is unwrapped at parse time |
+| [P2] Correct the comparison with the existing live-status channel | Accepted: `tool.started` carries the unwrapped name; the channel's real limits (finished phrase with arguments by default, no topic, call or agent) are stated |
+| [P2] Track actual human approval waits until the last one settles | Accepted: `on_human_input_*` of kind `approval`, by request id |
+| [P2] Distinguish a retryable error from an actual retry | Accepted: an error says only that; a retry is shown from `pre_api_request` with `retry_count` above 0 |
+| [P2] Reconcile read-only todo calls with S8 | Accepted: only a successful write shows or changes the plan; a clear removes it |
+| [P2] Budget the plan without displacing the streamed answer | Accepted: three items (owner decision 6), 80 characters each, the plain frame keeps 3500 characters for the answer, the plan stays out of `Preview.text` |
+| [P2] Scope running-call identity to its agent and request | Accepted: calls keyed by session, turn and call id; calls without an id counted, the default line when the count cannot be trusted |
+| [P2] Do not infer parenthood from an unrecognized child session ID | Accepted: `is_delegated_child_context()` marks a subagent's calls |
+| [P2] Specify which transitions coalesced frames must show | Accepted: a frame shows the state when built; frames pass the preview's existing fence |
+| [P2] Replace the superseded row 6 assertion in the regression gate | Accepted: slice 1 replaces that check in `checks/e2e/test_lifecycle.py` |
+| [P2] Separate proposed display choices from acceptance requirements | The elapsed time is the owner's decision 5; the 10 s refresh that makes it move is author's choice 10; the plan sentence in the hint is now information only (choice 9) |
+| [P2] Scope tool visibility to runtimes that emit the selected events | Accepted: the Codex runtime's native items are out of scope, the line reads `Думаю...` with its time |
+| [P3] Use labels that are true without inspecting arguments | Accepted: `telegram_send` is `Отправляю в чат`; unknown tools are `Использую инструмент` |
+| [P3] Distinguish profile language from the shared friendly-label flag | Accepted: verbs are read with `t(..., lang="ru")`, past both the profile's language and the process-wide flag |
+| [P3] Give S13 a live frame that contains a line break | Accepted: S14 has a separate two-line probe draft sent by the acceptance kit |
+
+### Disputed
+
+[P1] Keep preview updates off the tool authorization path, the part asking for a non-vetoing start notification. At the pin, the only non-vetoing start signal a plugin gets is the gateway's `set_status_text` (`gateway/run_turn_progress.py:280`): a finished phrase in the profile's language, with the call's arguments unless `display.live_status: verb`, for a chat without its topic, with no call id or agent. It cannot serve S1 (no arguments), S7 (subagents), S11 (the turn's topic) or parallel calls. `pre_tool_call` with a callback that does no work leaves only Hermes' own guard, under which every notify-only observer of the hook, Hermes' outbound webhooks included (`agent/outbound_webhooks.py:1`), can block a tool. The design states that risk for the owner (decision 7). Reopens if the owner prefers the weaker non-vetoing channel, or if a Hermes upgrade adds a non-vetoing tool-start hook.
+
+### Re-review of the fixes
+
+Codex, same model and effort, at `28db0ce`, 2026-12-02. Fifteen findings; the design was revised in the next commit. Three of them changed its mechanism: the live state now comes from tool execution middleware instead of `pre_tool_call`, events find their turn through a token bound in `on_processing_start` instead of the message id, and the heartbeat is recognised by the Hermes function that sends it instead of its text. That also resolves the dispute above: middleware is the non-vetoing source the first review asked for.
+
+| Finding | Resolution |
+|---|---|
+| [P1] S12 misses a tool veto that requires neither a timeout nor a failed worker | Accepted: `pre_tool_call` is gone; tool execution middleware has no call-identity gate, and a failure in it is skipped (`hermes_cli/middleware.py:162`) |
+| [P1] An admitted DM can still lose every automatic update | Accepted: the turn token does not read the message id, so a DM moved into a new topic is matched; S11 names the case. The same cleared id is the likely cause of the `telegram_*` tools' "background" refusals, recorded in the design as a separate fix |
+| [P1] The profile check accepts a differently profiled child when both profiles enable the plugin | Accepted: each home loads its own copy of the plugin, so another profile's copy has its own token variable and registry; slice 1 tests two enabled profiles |
+| [P1] The heartbeat filter can silently discard content the owner needs | Accepted: the heartbeat is recognised by its sender, `_run_agent_notify_long_running`, read from the calling frames; a clarify explanation with the same words is sent, and a `generic` beat is recognised |
+| [P1] A successful merge can publish plan text that predates the user-visible authoring hint | Disputed, see below |
+| [P2] S5 misses real retries and lacks its success signal | Accepted: any request after an error is a retry; `post_api_request` clears |
+| [P2] S6 can tell the owner to answer a prompt that never arrived | Accepted: the line says `Жду подтверждения`, true whether or not the prompt arrived |
+| [P2] The running-call rule can remove the wrong tool and has no one-frame bound | Accepted: one entry per middleware invocation, removed by its own `finally`; no one-frame promise |
+| [P2] S12 requires lock-free, I/O-free callbacks while the design requires synchronous exception logging | Accepted: callbacks count failures and do not log; the loop logs the count once per turn |
+| [P2] S9 treats an explicit null as a write | Accepted: a write is `todos` being a list |
+| [P2] The acceptance rows still demand incompatible frames | Accepted: precedence is stated, and rows assert the next frame built while a state holds |
+| [P2] The live regression gate still expects `Contemplating...`, and its failure fixture cannot produce a plan | Accepted: slice 2 amends rows 6 and 8 in the kit and adds a failure scenario after a plan write |
+| [P3] Decision 6 lacks expected output at the plan boundaries and in plain drafts | Accepted: the window at both ends is specified; plain drafts use Hermes' markers, `[~]` for dropped |
+| [P3] A production headline can already create the two-line frame reserved for S14 | Accepted: whitespace runs become one space before the cap |
+| [P3] The review log miscounts the findings and misidentifies the timer decision | Accepted: twenty findings; decision 5 and choice 10 told apart |
+
+#### Disputed
+
+[P1] A successful merge can publish plan text that predates the user-visible authoring hint. A preview is seen only by the user of the private chat whose turn it shows, the admitted user the agent is working for. A merged-back item was written by the agent for a task in that same chat, so drawing it shows that user the agent's own words about their own task, as an earlier answer would. The rule against arguments and mail content governs what the plugin derives on its own (S1), and the plugin derives nothing from a plan item. Recorded as author's choice 8 for the owner. Reopens if the owner wants items from earlier turns hidden, or if a preview can be seen by anyone but that user.
+
+## Live status, slice 1, PR #21
+
+Review: Codex `gpt-6.2-astra`, effort `high`, scope `branch:origin/design/live-status` at `66929c2`, 2026-12-02. Nineteen findings; the fixes are in `89a306a`. Checks marked were run against a deliberate break of their fix and failed.
+
+| Finding | Resolution |
+|---|---|
+| [P1] Reject inherited tokens on synthetic queued follow-ups | Accepted: the token keeps its event's message id, and `status.current()` drops a context whose running `turn_event` has another of its own; `test_only_the_turn_that_started_the_work_gets_its_events` runs a call under Hermes' `set_session_vars(turn_event=...)` (mutation-checked). Hermes' turn event is another object than the adapter's event, with the same message id, seen in the gateway run |
+| [P1] Release the follow-up token if its first draft is cancelled | Accepted: `on_processing_start` removes the preview and its token on `CancelledError`; `test_a_cancelled_first_frame_leaves_no_preview_and_no_token` (mutation-checked) |
+| [P1] Bind headline writes to the preview of the calling turn | Accepted: `telegram_status` reads the token in its own context and `set_preview_status` requires it; `test_a_headline_reaches_only_the_preview_of_the_calling_turn` (mutation-checked); the gateway check sees the headline, so the token reaches tool handlers |
+| [P2] Match heartbeats to the exact chat and topic | Accepted: exact `_preview` lookup; `test_the_heartbeat_is_dropped_only_beside_this_topics_preview_while_its_draft_is_shown` (mutation-checked). The `generic` heartbeat is recognised by the same sender check; not staged |
+| [P2] Suppress heartbeats only while a draft can replace them | Accepted: only when a frame went out within 30 s; same test (mutation-checked) |
+| [P2] Recognize model retries that emit no error hook | Accepted as a limitation, not tracked: the design's S5 now covers reported failures only and names the unreported ones, including what the gateway run showed (a failed stream retried inside one request) |
+| [P2] Exclude the tool-search batch wrapper from running-call counts | Accepted: `tool_call` is never shown as running. Not tested: a connector batch needs a connector |
+| [P2] Keep one status refresh pending through the actual send | Accepted: one pending frame per preview for state, plan and headline, skipped when a later frame already showed the change |
+| [P2] Apply the Desktop guard to the plan as well as the answer | Accepted: the guard reads line, plan and answer; `test_a_plan_in_cjk_goes_as_a_plain_draft_with_hermes_markers` (mutation-checked) |
+| [P2] Resolve Russian labels without English fallback or loop I/O | Accepted: a Russian verb equal to the English one is not used, and labels are resolved in the middleware on the tool's thread; `test_a_tool_is_named_in_russian_by_what_it_does_never_in_english_or_by_its_name` with a synthetic catalog (mutation-checked) |
+| [P2] Verify API and approval hooks through Hermes dispatch | Accepted in part: `test_an_approval_wait_shows_on_the_line` at the gateway; the API hooks' registration in `test_the_plugin_registers_what_the_live_status_reads`. Their effect could not be staged at the gateway (S5 above); a traced run showed `pre_api_request` and `post_api_request` arriving with the turn's token |
+| [P2] Make the isolation check send an observable stale event | Accepted: the earlier turn now starts a call from its saved context, and the released token is asserted. Automatic resume, cron and two profiles each with the plugin are covered by the token rules, not staged; see Disputed |
+| [P2] Stage a visible plan in the lifecycle race checks | Accepted in part: the final races a pending frame with a plan on screen, timed by the stand-in's own record, and Stop keeps the partial answer without the plan. Rows 7, 10 and 17 are not run again with a plan |
+| [P2] Exercise plan reads, replacements and clears through middleware | Accepted: `test_the_plan_follows_writes_only` (read before any write, write, merge, null, rejected, empty; mutation-checked); the gateway script sets a second headline |
+| [P2] Test middleware transparency at the downstream boundary | Accepted: calls go through Hermes' `run_tool_execution_middleware` with a recording terminal; failures injected at start and at end |
+| [P3] Require a new thinking frame after the held tool ends | Accepted: searched after the tool's frame. The time growing on the wire is left to the unit check |
+| [P3] Normalize headline whitespace before truncating tool input | Accepted: normalised once in the tool, which returns the headline as set |
+| [P3] Attribute callback failures to their originating turn | Accepted in part: sink failures are counted too; the count stays process-wide and the log says it is not per turn |
+| [P3] Keep the unit checks independent of the Hermes checkout | Accepted: the catalog is set in `checks/e2e/conftest.py`; the unit label check uses its own catalog |
+
+### Disputed
+
+[P2] Make the isolation check send an observable stale event, the part asking to stage an automatic resume, a cron run, a nested queued follow-up and two independently loaded plugin profiles. Each reaches the preview only through the token: a cron run and an automatic resume run in a context no `on_processing_start` of an admitted event bound (the no-context and internal-event cases are tested), a nested follow-up is a synthetic or a human follow-up (both tested), and another profile's copy of this plugin has its own ContextVar and registry, so it has no way to name this one's token. Staging them needs a gateway with a second profile or a scheduler run for each, for rules that already hold by construction. Reopens if a live run shows a status in a chat or turn it does not belong to.
+
+## Live status, slice 2 (acceptance kit), PR #22
+
+Review: Codex `gpt-6.2-astra`, effort `high`, scope `branch:origin/status/1-live-state` at `7aad1a4`, 2026-12-02 (the kit's rows 6, S4, S6, S9, S13, S14; no live run). Twenty findings; the fixes are in `012d691`. The dry run (`test_the_status_rows_pass_a_dry_run_on_a_synthetic_record`) failed on a deliberate break of the line reader and of S9's window.
+
+| Finding | Resolution |
+|---|---|
+| [P1] Use a kit-owned disposable target for the approval command | Accepted: S6 deletes `S6_TARGET`, made fresh under the state directory with a marker file; its removal is the check that the approval let the command run |
+| [P1] Give the S9 merge items their required content | Accepted: every item carries its content |
+| [P1] Persist the two S14 observations in the report | Accepted: `Result.findings`, rendered as `- finding:`; the report check covers it |
+| [P1] Run the failure-after-plan scenario before claiming slice coverage | Accepted in part: the design marks it outstanding instead of letting the offline race stand for it. Not built: a fault in front of the model provider |
+| [P2] Prove S4 suppresses only the heartbeat | Accepted in part: the heartbeat is matched by Hermes' template, not any ⏳. The lookalike notice, the generic phrase and a chat without a preview stay offline (`checks/e2e/test_status_preview.py`, `test_status_gateway.py`); see Disputed |
+| [P2] Require elapsed time to advance within the same tool state | Accepted: two frames of `Выполняю` whose time grows with the record's clock (within 3 s), in rows 6 and S4 |
+| [P2] Check the changing live state beside the headline | Accepted: `Читаю образцы · Выполняю` during the second run, and the headline on every frame after it |
+| [P2] Match the approval card and its allow-once callback | Accepted: the card with an `ea:once:` button, the tap with that data on that message |
+| [P2] Observe a resolved approval state rather than missing frames | Accepted: states compared without the time; the turn sleeps 12 s after the command, and a different line must follow the tap |
+| [P2] Settle an outstanding approval when S6 aborts | Accepted: on an early stop the owner is asked to tap Deny before the row fails |
+| [P2] Check the final against the plan that is actually on screen | Accepted: exactly one answer, and no item of either plan version in any message; the dry run fails on a final carrying one |
+| [P2] Remove the three-second blind spot after the final | Accepted: frames after the identified final's delivery, watched for 12 s, one refresh cycle |
+| [P2] Exercise plan reads, rejected writes and clearing in S9 | Accepted in part: `s9b` reads the kept list in a new turn, which must show nothing. The rejected write and the clear stay offline; see Disputed |
+| [P2] Recognize the documented plain-draft plan format | Accepted: both forms are read, and a plain plan is noted as a finding, iOS's rich drawing unobserved |
+| [P2] Stop a preview containing a known partial answer | Accepted: S13 stops while numbers stream under the plan; the partial answer must be kept once, without the plan |
+| [P2] Watch past the stopped turn's scheduled completion | Accepted: 60 s, and the agent's last step within 5 s, as row 9 |
+| [P2] Verify that the localized Stop acknowledgement persists | Accepted: the Stopped message must not be deleted. It is still found as `stopped` in any case, as row 9 does: the acceptance profile runs in English |
+| [P2] Exercise approval and cron delivery with a plan visible | Accepted for the approval (S6 writes a plan, the preview under the card must keep it). Cron beside a plan: see Disputed |
+| [P2] Distinguish an invisible probe from a one-line rendering | Accepted: no question when Telegram refuses a probe; the owner is asked whether it is visible first; a refused refresh is noted |
+| [P2] Drive the dry run with valid wire events and negative records | Accepted in part: frames from `status.plan_markdown`, the card's `ea:` buttons, the callback's data and message, a negative final; the probe runs through the proxy against a local server, the token kept out of the record. Records from a real gateway are not used: the gateway checks of slice 1 cover that path |
+| [P3] Preserve the normal gateway's inherited heartbeat interval | Accepted: an inherited `HERMES_AGENT_NOTIFY_INTERVAL` is left alone |
+
+### Disputed
+
+[P2] Prove S4 suppresses only the heartbeat, [P2] Exercise plan reads, rejected writes and clearing in S9, and [P2] Exercise approval and cron delivery with a plan visible, the parts asking for more live rows: a lookalike notice and a generic heartbeat beside the preview, a chat without a preview, a rejected write, a clear of a shown plan, and a cron report beside a plan. Each is plugin logic that does not depend on Telegram or iOS (which message is dropped, which result replaces the plan), and each is checked offline against the pinned Hermes, except the cron case, which the design now lists as checked nowhere. The live run is for what only Telegram and the owner's eyes can show. Reopens if the owner wants these on the live checklist, or if a live run shows one of them going wrong.
