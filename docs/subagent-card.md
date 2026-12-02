@@ -16,7 +16,7 @@ On review of this design the owner chose one card per subagent over one card per
 
 ## What the owner sees
 
-- Each subagent Lumi starts in a private chat gets one card message of its own in that chat and topic. The card's first line is what the subagent was asked to do; below it are its state and, while it runs, what it is doing now (the current tool and the number of tool calls).
+- Each subagent Lumi starts in a private chat gets one card message of its own in that chat and topic. The card's first line is what the subagent was asked to do; below it are its state and, while it runs, what it has done so far (the number of tool calls and the last tool it started).
 - A card started by the owner's message is a reply to that message, so the cards of one request sit under it together.
 - Cards appear for the owner's own turns and for the turns Hermes starts in that chat itself, such as the one that brings earlier subagents' results.
 - A subagent has exactly one card. When Lumi continues a finished subagent later, or Hermes resumes one after a restart or a rate limit, its card runs again; no new card appears.
@@ -33,7 +33,7 @@ A mock-up of one card, in English:
 
 ```
 Find sources on X
-working: web_search, 7 calls, 3 s ago
+working: 7 tool calls, last: web_search
 [+] Details
 [Stop]
 ```
@@ -93,9 +93,9 @@ From core.telegram.org/bots/api, Bot API 10.5 (2026-11-22), and core.telegram.or
 
 ## Model
 
-A card is one bot message that shows one top-level subagent. The adapter is its only writer; the hooks and the refresh only report to it. A subagent has at most one card at a time: the store maps each `subagent_id` to its card.
+A card is one bot message that shows one top-level subagent. The adapter is its only writer; the hooks and the refresh only report to it. A subagent has at most one card at a time: the store maps each `subagent_id` to its card. A subagent id is a random 32-bit suffix (`tools/delegate_tool_sessions.py:21`), so a start reaches an existing card only when its lineage agrees too: the same parent session, or the same child session.
 
-- Card: `subagent_id` (its identity), the bot that sent it, the profile, the chat, the topic, the message it replies to (if any), its own message id once sent, whether the bot has pinned it and not yet unpinned it, `child_session_id`, the task (`child_goal`), the role, the parent's session and turn of its first start, `delegation_id` of its current run, the state, start and end times, the last tool, the number of tool calls, the language, the text Telegram shows now, and the number of runs.
+- Card: `subagent_id` (its identity), the bot that sent it, the profile, the chat, the topic, the message it replies to (if any), its own message id once sent, whether Telegram may show it pinned and whether this run's pin was answered, `child_session_id`, the task (`child_goal`), the role, the parent's session and turn of its first start, `delegation_id` of its current run, whether that run started in a turn, the state, start and end times, the last tool, the number of tool calls, the language, the text Telegram shows now, the number of runs, and how many Telegram calls failed in a row.
 
 A card lives through one or more runs of its subagent: the first, then one per continue or resume. States, each final one terminal for its run:
 
@@ -105,11 +105,13 @@ A card lives through one or more runs of its subagent: the first, then one per c
 | `working` | the subagent is in the live registry |
 | `stopping` | Stop was pressed and the subagent is still in the registry (slice 2) |
 | `ended` | the subagent left the live registry; how it ended is not known yet |
-| `done`, `failed`, `stopped`, `stalled` | final: `child_status` of `subagent_stop` (`completed`; `failed`, `error`, `timeout`; `interrupted`), or else, 5 seconds after the unit turned terminal, the unit's status (`stalled`; `error` or `failed`; `interrupted`): a unit's stops are queued to the loop before its status changes, so a stop's own outcome wins |
+| `done`, `failed`, `stopped`, `stalled` | final: `child_status` of `subagent_stop` (`completed`; `failed`, `error`, `timeout`; `interrupted`), or else, 5 seconds after its unit turned terminal, the unit's status (`stalled`; `error` or `failed`; `interrupted`): a unit's stops are queued to the loop before its status changes, so a stop's own outcome wins. A subagent that had ended before its unit stalled or crashed takes its own result as the unit recorded it (`tools/async_delegation.py:977`), else `unknown`, never the unit's status |
 | `not_started` | final: the subagent never ran, or it was queued when a restart came |
 | `unknown` | final: it ended and nothing said how within 2 minutes, or `subagent_stop` gave a status this build does not know; never shown as done |
 
-A report for a card already final is ignored, so a hook that fires twice, a refresh that races a hook or a late `subagent_stop` after a forced finalization changes nothing. The one exception is `subagent_start` for a final card: that is a continue or a resume, and the card starts a new run as `queued`, with the new run's `delegation_id`. A `subagent_start` for a card that is not final is a repeat and is ignored. A card is active while it is not final, and pinned exactly while it is active.
+A report for a card already final is ignored, so a hook that fires twice, a refresh that races a hook or a late `subagent_stop` after a forced finalization changes nothing. The exception is `subagent_start` for a card whose subagent has ended (`ended` or final): that is a continue or a resume, and the card starts a new run as `queued`. A `subagent_start` while the subagent is queued or running is a repeat and is ignored. A card is active while it is not final, and pinned while it is active.
+
+Known limit: a subagent continued while its first unit still waits for its siblings gets its first unit's stop later. If the new run has already ended by then, that stop gives the card the first run's outcome; the new run's own stop is ignored. The card still ends and is unpinned. The stop names no run (`subagent_stop` carries no delegation), so nothing tells the two apart.
 
 Cases this model decides:
 
@@ -118,29 +120,29 @@ Cases this model decides:
 - A subagent that delegates further: its own subagents have a `parent_subagent_id` and get no cards; the card's activity is its subagent's own.
 - The pool is full and the batch runs inline: the same cards, during the turn.
 - In the turn Hermes starts with results, Lumi starts a new subagent and continues an old one: the new one gets a card, with no reply anchor (no message of the owner started that turn); the old one runs again on its existing card, which is pinned again.
-- Hermes resumes a subagent after a restart or a rate limit, outside any turn: it runs again on its card. A resumed subagent with no card gets none, since there is no turn to place one in.
-- The owner deletes a card: the next edit is refused as not found and the card is dropped, with no pin left to undo. If the subagent is continued later in a turn, it gets a new card; outside a turn, none.
+- Hermes resumes a subagent after a restart or a rate limit, outside any turn: it runs again on its card. A resumed subagent with no card gets none: `auto_resume` binds the original chat but no turn (`gateway/run_auto_resume.py:103-111`), and a card is placed only in a turn.
+- The owner deletes a card: the next edit is refused as not found. If its subagent runs again in a turn, a new card is sent there; otherwise the card is forgotten, with no pin left to undo.
 - The owner unpins an active card: it stays unpinned until it ends; the final unpin of an unpinned message counts as done. If the subagent runs again later, the card is pinned again.
 - Two turns of the same chat delegate at once: each subagent has its own card either way.
+- The bot's token changes: the old bot's cards are left alone, since their message ids mean other messages to the new bot.
 
 ## How it works
 
 ### Cards and pins (slice 1)
 
 - The plugin registers `subagent_start` and `subagent_stop`. A hook hands its report to the gateway's loop and returns at once: `subagent_start` blocks the delegation until it returns, and no Telegram call is awaited on that thread.
-- `subagent_start` for a `subagent_id` the store maps goes to that card, whatever turn or tick it fires in. A new subagent gets a card only when it is top-level (`parent_subagent_id` empty) and the hook's session context, read as the tools read it, names a turn of a Telegram private-chat session of this bot: the owner's own message, or an event Hermes starts in that session (the results of earlier subagents, a goal loop's wakeup). Scheduled runs (`HERMES_CRON_SESSION`), other platforms and groups get no card. The card goes to the chat and topic the session context names, which for an event Hermes starts is the session's own chat.
-- `subagent_stop` finds its card by `child_session_id`; a subagent with no card is ignored.
-- A new card is sent as a rich message, as a reply to the owner's message when the owner's message started the turn, through the harvested send path, so its reply anchor and topic behave as an answer's do. Several subagents of one call are sent in start order, paced by the chat's flood window. A card is not an agent tool's message: it does not count towards the turn's cap. During a turn it removes the preview's draft like any other message, and the preview shows again after it (design.md, Turn lifecycle).
-- Pinning follows activity: each time a card becomes active (when it is sent, and when a continue or resume runs its subagent again) the bot pins it by its message id with `disable_notification`; each time it stops being active, it unpins it by its message id.
+- A new subagent gets a card only when it is top-level (`parent_subagent_id` empty) and the hook runs inside a bound gateway turn (`_SESSION_TURN_EVENT`) of a Telegram private chat, read from the session context as the tools read it: the owner's own message, or an event Hermes starts there (the results of earlier subagents, a goal loop's wakeup). Scheduled runs (`HERMES_CRON_SESSION`), other platforms, groups and ticks that bind no turn get none. The card goes through the adapter that received the turn (Hermes keeps it on the event's source so replies stay on that bot, `gateway/platforms/base.py:4627`), else the active profile's, to the chat and topic the session context names.
+- A start for an existing card, and every stop, go to each adapter of the process that keeps cards; each acts only on cards its own bot sent. `subagent_stop` finds its card by `child_session_id`.
+- A new card is sent as a rich message, as a reply to the owner's message when the owner's message started the turn, through the single-message send path of slice 4, so its reply anchor and topic behave as a tool message's do. A card is not an agent tool's message: it does not count towards the turn's cap. During a turn it removes the preview's draft like any other message, and the preview shows again after it (design.md, Turn lifecycle). If Telegram refuses it as a rich message, it goes once as literal text, with no formatting at all, so a link in the task stays text.
+- Pinning follows activity: when a card is active and this run's pin was not answered, the bot pins it by its message id with `disable_notification`; when it is final and may be pinned, it unpins it by its message id. The pin is recorded before it is asked for, so a restart can undo a pin whose answer was lost. An unpin is taken as done on success or a definite refusal; a flood wait, a timeout or a lost connection leaves the card pinned for the next attempt.
 - Telegram answers each pin with a `message` update whose `pinned_message` is the pinned message (Seen live, above). When that update comes from the bot itself and names a card the bot pinned in the last minute, in the card's chat, the adapter deletes that service message by its id and hands the update to nobody. A service message for any other pin, the owner's included, is left alone. If Telegram refuses the deletion, the line stays and the adapter does not try again for that card.
-- While any card of a chat is active, the adapter reads `list_active_subagents()` and `list_async_delegations()` every 10 seconds and right after each hook, updates the cards and edits each card whose text changed; a hook's report is shown at once. A chat's cards reach Telegram one call at a time, and a flood refusal holds them for `retry_after`. These reads are how a card learns that its subagent runs, what it does, and how a unit ended that `subagent_stop` does not report.
+- While any card is active or Telegram does not yet show it as it is (unsent, its final text not shown, still pinned), the adapter reads `list_active_subagents()` and `list_async_delegations()` every 10 seconds, updates the cards and brings Telegram in line; a hook's report is shown at once. These reads are how a card learns that its subagent runs, what it did last, and how a unit ended that `subagent_stop` does not report. Under `delegation.independent_completions` a call's units are `<id>-1`, `<id>-2` while its children report `<id>` (`tools/delegate_tool_dispatch.py:505`); the unit that runs the card's task is the card's.
+- A chat's cards reach Telegram one call at a time. A flood refusal arms the chat's flood window (the harvested `_record_send_flood_cooldown`), which the next card call and ordinary sends wait out. After 30 failed calls in a row on one card (about five minutes), the adapter leaves the card as Telegram shows it and stops trying.
 - A `queued` card whose subagent is not in the registry after 60 seconds, while nothing else of its parent session runs, is `not_started`. An `ended` card that no stop and no unit settles within 2 minutes, while nothing else of its parent session runs, is `unknown`.
 - A card Telegram certainly did not take is sent again by the next refresh; one it refused is forgotten, since nothing of it is in the chat to keep up to date.
-- When a card becomes final, it is edited once more, its button is removed, and it is unpinned.
-- Cards are kept in `telegram_subagent_cards.json` under the Hermes home, at most 500, the oldest inactive one dropped first. On start the adapter settles every card still active: one whose subagent was queued is `not_started`, any other is `stopped`, and each is edited and unpinned. A subagent that Hermes resumes afterwards runs again on its card.
-- The card's text: the first line is the task, clipped to one line, so the pinned bar names the work. The second line is the state and, while it runs, the current tool and the number of tool calls. Then one `<details>` block holds the full task, the role, the subagent's id, the running time and the number of runs. The fixed words come from a language pack the plugin registers for English and Russian (`register_locale`) and are resolved with Hermes' `t()` in the card's profile, so the profile's language picks them; any other language falls back to English, as Hermes' own texts do. A task is shown as text: every Markdown punctuation mark in it is escaped, so the model's words cannot add buttons, links or markup.
-- The card's current text is written to the index of sent texts when it is sent and on every edit, as slice 6 does for edits. A reply to a card is an ordinary message from the owner: it starts a turn as any message does, and Lumi reads the card as it was at that moment. The subagent's id there is what `delegate_task` takes to list, steer, stop or continue it.
-- If Telegram refuses the rich card, the card goes as an ordinary message without the details block, as other rich sends do.
+- Cards are kept in `telegram_subagent_cards.json` under the Hermes home. Beyond 500, finished cards that Telegram shows as they are go first; an active, still pinned or unreconciled card is never dropped, since it may own a pin. A card the store cannot save is not shown. When the adapter connects, it settles every card a previous process left active (one whose subagent was queued is `not_started`, any other is `stopped`) and brings every card in line with Telegram, unpinning those that may still be pinned. A subagent that Hermes resumes afterwards runs again on its card.
+- The card's text: the first line is the task, clipped to one line, so the pinned bar names the work. The second line is the state and, while it runs, the number of tool calls and the last tool it started. Then one `<details>` block holds the subagent's id, the running time, the role, the number of runs, and the full task. The fixed words come from a language pack the plugin registers for English and Russian (`register_locale`) and are resolved with Hermes' `t()` in the card's language, the profile's when the card was made; any other language falls back to English, as Hermes' own texts do. In a rich card every Markdown punctuation mark of the task is escaped except `[` and `(`, whose escaped forms open LaTeX maths on the rich path; an escaped `]` already breaks a link or an image. So the model's words cannot add buttons, links or markup. A card that is not rich (a task holding LaTeX of its own trips Telegram Desktop's guard for maths in details) is sent as literal text.
+- The card's current text is written to the index of sent texts when it is sent and on every edit, as slice 6 does for edits. Hermes keeps 2000 characters of it (`gateway/rich_sent_store.py:22`), so the whole card stays within 1900, the id before the full task. A reply to a card is an ordinary message from the owner: it starts a turn as any message does, and Lumi reads the card as it was at that moment. The subagent's id there is what `delegate_task` takes to list, steer, stop or continue it.
 
 ### Stop (slice 2)
 
@@ -150,7 +152,7 @@ Cases this model decides:
 
 ### Coupling
 
-The plugin starts to depend on three more Hermes names that are not a plugin API: `list_active_subagents`, `list_async_delegations` and, in slice 2, `interrupt_subagent`, and on the arguments of both hooks and the fields of the registries' records (`checks/test_cards.py` reads them from the pinned source). They join the list of contracts diffed on every Hermes upgrade (README, Upgrading Hermes). If upstream adds `child_subagent_id` to `subagent_stop` and fires it for stalled and crashed units, the refresh can do less; it is not needed now.
+The plugin starts to depend on more Hermes names that are not a plugin API: `list_active_subagents`, `list_async_delegations`, `get_durable_delegation`, the session context's `_SESSION_TURN_EVENT`, the event source's `_transport_adapter_ref` and, in slice 2, `interrupt_subagent`; and on the arguments of both hooks and the fields of the registries' records (`checks/test_cards.py` reads them from the pinned source). They join the list of contracts diffed on every Hermes upgrade (README, Upgrading Hermes). If upstream adds `child_subagent_id` to `subagent_stop` and fires it for stalled and crashed units, the refresh can do less; it is not needed now.
 
 ## Slices
 

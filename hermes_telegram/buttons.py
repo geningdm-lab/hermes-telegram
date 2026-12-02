@@ -213,13 +213,14 @@ class ButtonsMixin:
     async def send_single(self, chat_id: str, text: str, markup: Optional[dict[str, Any]],
                           metadata: Optional[dict[str, Any]], *, reply_to: Optional[str] = None,
                           quote: Optional[dict[str, Any]] = None, link_preview: Optional[dict[str, Any]] = None,
-                          effect: Optional[str] = None) -> Any:
+                          effect: Optional[str] = None, literal: bool = False) -> Any:
         """A tool's message as one message, never several (``_single_body``); with its buttons, the profile's
         notification policy, and no fallback out of the turn's topic. ``reply_to`` replaces the turn's reply
         anchor; ``quote`` holds the ReplyParameters quote fields (``messages.quote_parts``). ``link_preview``
         (LinkPreviewOptions, else the profile's ``disable_link_previews``) applies to a MarkdownV2 message: a
         rich one does not take it. ``effect`` is a message effect id, for private chats; a message Telegram
-        returns without it is marked ``effect_missing``."""
+        returns without it is marked ``effect_missing``. ``literal`` sends ``text`` as it is, with no formatting
+        at all (a subagent card that is not a rich message: its task is the model's words)."""
         from gateway.platforms.base import SendResult
 
         from .harvested.adapter_module import _redact_telegram_error_text, normalize_telegram_chat_id
@@ -228,7 +229,7 @@ class ButtonsMixin:
         if not self._bot:
             return SendResult(success=False, error="Not connected")
         try:
-            as_rich, body = self._single_body(text, bool(markup))
+            as_rich, body = (False, text) if literal else self._single_body(text, bool(markup))
         except ValueError as too_long:
             return SendResult(success=False, error=str(too_long))
         if effect and int(normalize_telegram_chat_id(chat_id)) <= 0:
@@ -258,8 +259,8 @@ class ButtonsMixin:
             else:
                 if preview:
                     base["link_preview_options"] = preview
-                sent = await self._bot.send_message(chat_id=base.pop("chat_id"), text=body, parse_mode="MarkdownV2",
-                                                    api_kwargs=base)
+                sent = await self._bot.send_message(chat_id=base.pop("chat_id"), text=body,
+                                                    parse_mode=None if literal else "MarkdownV2", api_kwargs=base)
         except Exception as exc:
             return self._send_failed(exc, _redact_telegram_error_text(exc))
         field = sent.get if isinstance(sent, dict) else (lambda key: getattr(sent, key, None))
@@ -268,7 +269,8 @@ class ButtonsMixin:
                                "effect_missing": bool(effect and str(field("effect_id") or "") != str(effect))}
         # Hermes' quote-reply context for it, indexed as the bundled sender indexes each text it sends.
         from .harvested.telegram_split import quotable_text
-        await self._record_sent_text(chat_id, result.message_id, text if as_rich else quotable_text(body, mdv2=True))
+        await self._record_sent_text(chat_id, result.message_id,
+                                     text if as_rich or literal else quotable_text(body, mdv2=True))
         self._remember_bot_messages(chat_id, [result], thread_id, markup=markup, rich=as_rich)
         self._reshow_soon(chat_id, thread_id)
         return result
