@@ -70,6 +70,8 @@ INTENDED_OVERRIDES: dict[str, str] = {
     # Slice 3, hermes_telegram/updates.py: copies with one argument changed (test below).
     "_start_polling_once": "UpdateKindsMixin",
     "_start_webhook_mode": "UpdateKindsMixin",
+    # Subagent cards, hermes_telegram/cards.py: cards a process before this one left active are settled.
+    "connect": "SubagentCardsMixin",
 }
 
 

@@ -51,6 +51,12 @@ class _Ctx:
     def register_cli_command(self, name: str, *args: Any, **kwargs: Any) -> None:
         self.cli_commands = [*getattr(self, "cli_commands", []), name]
 
+    def register_hook(self, name: str, callback: Any, **kwargs: Any) -> None:
+        self.hooks = {**getattr(self, "hooks", {}), name: callback}
+
+    def register_locale(self, lang: str, source: Any, **kwargs: Any) -> None:
+        self.locales = {**getattr(self, "locales", {}), lang: source}
+
 
 def _registered(register_fn) -> dict[str, Any]:
     ctx = _Ctx()
@@ -185,3 +191,13 @@ def test_the_plugin_registers_its_agent_tools_in_the_telegram_toolset():
                                  "telegram_status", "telegram_sticker", "telegram_widget"]
     assert {t["toolset"] for t in ctx.tools.values()} == {"telegram"}
     assert all(t["is_async"] for t in ctx.tools.values())
+
+
+def test_the_plugin_registers_the_subagent_card_hooks_and_their_texts():
+    # Without these names Hermes never tells the plugin about a subagent (docs/subagent-card.md).
+    from hermes_telegram.cards import on_subagent_start, on_subagent_stop
+
+    ctx = _Ctx()
+    register(ctx)
+    assert ctx.hooks == {"subagent_start": on_subagent_start, "subagent_stop": on_subagent_stop}
+    assert sorted(ctx.locales) == ["en", "ru"]

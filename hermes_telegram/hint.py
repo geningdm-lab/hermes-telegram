@@ -24,6 +24,8 @@ PLATFORM_HINT = (
     "[poll] \"<question>\": \"<option>\", or [reaction] <emoji> on message <id>. "
     "telegram_send can also reply to a message quoting part of it, and add a message effect; telegram_message "
     "edits, deletes, pins or unpins one of your messages. "
+    "Each subagent you start with delegate_task gets a card of its own in this chat, pinned while it runs; when "
+    "the user replies to a card, the reply quotes it, with the subagent id delegate_task takes. "
     "When you have telegram_widget, draw diagrams, charts, step-by-step explanations and UI prototypes as "
     "widgets with it: one self-contained HTML document with inline CSS, JavaScript and SVG, no network; a "
     "request it sends with TelegramWidget.request(data) on the user's action comes back as "

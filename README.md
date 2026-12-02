@@ -10,7 +10,7 @@ This repository is the Claude Code counterpart of the Prism attempt in `geningdm
 
 A second feature, the Business inbox, has its own design in [docs/business-inbox.md](docs/business-inbox.md): a short-lived base of the owner's private chats, kept through Telegram Business and read with `hermes telegram inbox`. Slices 1 and 2, intake, storage and the read command, are built; slice 3's live acceptance rows are in `acceptance/`, waiting for a live run.
 
-A third feature, subagent cards, is designed in [docs/subagent-card.md](docs/subagent-card.md): one card per subagent Lumi starts, kept up to date from Hermes' delegation hooks and pinned while that subagent works. Nothing of it is built yet.
+A third feature, subagent cards, is designed in [docs/subagent-card.md](docs/subagent-card.md): one card per subagent Lumi starts, kept up to date from Hermes' delegation hooks and pinned while that subagent works. Slice 1, the cards and their pins, is built; slice 2, the Stop button, is next.
 
 ## Layout
 
