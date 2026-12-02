@@ -1,6 +1,6 @@
 # Design: live status and plan in the preview
 
-Status: draft for owner review, the owner's questions answered; slice 1 built (`hermes_telegram/status.py`); slice 2's acceptance rows built (`acceptance/rows.py`), the live run not done. Date: 2026-12-02. A feature of its own, next to the presentation design in [design.md](design.md), whose turn preview (slice 3) it extends. Not a Prism attempt.
+Status: draft for owner review, the owner's questions answered; slice 1 built (`hermes_telegram/status.py`); slice 2 run live on `vtadevbot`, every row passing after the fixes it led to; the failure-after-plan scenario outstanding. Date: 2026-12-02. A feature of its own, next to the presentation design in [design.md](design.md), whose turn preview (slice 3) it extends. Not a Prism attempt.
 
 ## Why
 
@@ -167,7 +167,7 @@ Each slice is one pull request, reviewed by the owner.
    - Row 6 failed one check of its own making: a 14 s sleep gives the time one frame, too few to see it grow; the row now sleeps 25 s. The rest passed, and the owner confirmed the recording.
    - S13 failed one check of its own making: three hundred numbers streamed in about 15 s, the turn ended before the owner could tap Stop, and the owner sent `s13` again; the row counted the first turn's answer. The second turn's Stop kept Stopped and the partial answer without the plan. The row now streams a thousand numbers and checks only after the tap.
    - Seen, not a check: while the model writes the answer, the line reads `Думаю...` with its time, frame by frame.
-   Rows 6, S6 and S13 are to be run again with these fixes.
+   Live run 2, 2026-12-02, the same setup with those fixes (`acceptance-20261202-181338.md`): rows 6, S6 and S13 passed, and the owner confirmed each on iOS. Under the approval card the record has `Жду подтверждения` with the plan under a new draft id right after the card, and the owner saw it there; row 6's headline stood on its own line above `Выполняю`, whose time grew past 10 s.
    Built as: row 6 amended (S1, S3, S8 and row 8), rows S4 (the gateway restarted with a 15 s heartbeat), S6 (with the plan under the approval prompt), S9 (with S13's final, and a read in a new turn), S13 (Stop while the answer grows under the plan) and S14 (two probe drafts the kit sends itself as the bot), and their dry run on a synthetic record (`checks/test_acceptance_kit.py`). Outstanding: the failure scenario. The kit's failure row breaks the model key before the turn starts, so no plan can be written first; a failure after the plan needs a fault in front of the model provider, which the kit does not have. Also not live: a rejected `todo_list` write and a write that clears a shown plan, both offline in `checks/e2e/test_status_preview.py`; and a cron report beside a plan, checked nowhere (slice 3's cron check runs without one).
 
 ## Decisions and open questions
