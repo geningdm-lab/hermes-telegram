@@ -10,7 +10,9 @@ This repository is the Claude Code counterpart of the Prism attempt in `geningdm
 
 A second feature, the Business inbox, has its own design in [docs/business-inbox.md](docs/business-inbox.md): a short-lived base of the owner's private chats, kept through Telegram Business and read with `hermes telegram inbox`. Slices 1 and 2, intake, storage and the read command, are built; slice 3's live acceptance rows are in `acceptance/`, waiting for a live run.
 
-A third feature, subagent cards, is designed in [docs/subagent-card.md](docs/subagent-card.md): one card per subagent Lumi starts, kept up to date from Hermes' delegation hooks and pinned while that subagent works. Both slices are built, the cards with their pins and the Stop button; their live run is pending.
+A third, the preview's live status and plan, has its design in [docs/design-status.md](docs/design-status.md): the status line follows what the agent is doing without the agent calling a tool, and shows the agent's task list. Slice 1 is built (`hermes_telegram/status.py`) and its live acceptance, slice 2, passed on `vtadevbot` after the fixes it led to; a failure with a plan on screen is not yet run live.
+
+A fourth feature, subagent cards, is designed in [docs/subagent-card.md](docs/subagent-card.md): one card per subagent Lumi starts, kept up to date from Hermes' delegation hooks and pinned while that subagent works. Both slices are built, the cards with their pins and the Stop button; their live run is pending.
 
 ## Layout
 
@@ -39,6 +41,7 @@ scripts/hermes-src.sh
 1. Write the new commit to `HERMES_PIN`, the one input every tool reads. Put the same commit in the `hermes-agent` URL of `pyproject.toml`, mirror that commit's `[tool.uv]` overrides there, and run `mise exec -- uv sync`. `checks/test_harvest.py` fails while the two disagree.
 2. Run `scripts/hermes-src.sh`, then `.venv/bin/python scripts/harvest.py --src .cache/hermes-agent`. The harvest reads the pinned commit's objects, not the checkout's working files. A method that the upstream class added, removed or renamed stops the harvest until it is assigned in `METHOD_GROUPS`; so does a sibling module (`SIBLINGS`) or a base class (`BASES`, which `hermes_telegram/adapter.py` repeats with the harvested copies).
 3. Review the diff of `hermes_telegram/harvested/` and run the checks. A green run is not enough: diff every upstream method this plugin overrides or calls between the two commits, since a changed contract (an argument, a result field, a moved retry) can leave an override working against the old one. `docs/design.md`, Hermes upgrades, records what each upgrade changed.
+4. Check the contracts the preview's live status reads (docs/design-status.md, What exists today), which no harvest covers: `tool_execution` middleware (it must still skip a failing middleware and pass `next_call`'s result through), the `pre_api_request`, `post_api_request`, `api_request_error` and `on_human_input_*` hooks, context copies from `on_processing_start` into the agent's thread, hook threads and subagents, the `display.verb.*` keys, `todo_list`'s result, and the name of the heartbeat's sender, `gateway.run_turn._run_agent_notify_long_running`. `checks/e2e/test_status_gateway.py` fails when the token or the heartbeat stops arriving.
 
 ## Boundaries
 

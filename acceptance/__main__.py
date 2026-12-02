@@ -84,6 +84,7 @@ def _report(results: list[Result], started: float, args: argparse.Namespace, rec
         lines += [f"- {'ok' if ok else 'FAIL'}: {what}" + (f" ({detail})" if detail and not ok else "")
                   for what, ok, detail in r.checks]
         lines += [f"- owner {'yes' if ok else 'NO'}: {question}" for question, ok in r.observed]
+        lines += [f"- finding: {finding}" for finding in r.findings]
         if r.error:
             lines += ["", "```text", r.error.strip(), "```"]
     return "\n".join(lines) + "\n"
@@ -139,6 +140,9 @@ async def _run(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
+    # `op run` passes the run's output through itself to mask secrets, so stdout is a pipe and Python would buffer
+    # it in blocks: an instruction printed after a prompt would stay unseen while the run waits for the owner.
+    sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
     parser = argparse.ArgumentParser(prog="python -m acceptance")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("rows")

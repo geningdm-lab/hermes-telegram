@@ -26,7 +26,7 @@ Everything runs by default; give row keys to run some (`run 2 11 X5`); `rows` li
 |---|---|---|---|
 | 1, 2, 16 | `r1`, `r1l`, `r2`, `r16` | no literal markup in Telegram's parse, the formula's source, the table's cells, one ordinary message | compares, screenshots |
 | 3, 4, 5, 15 | `r3`, `r4a`, `r4b`, `r5`, `r15` | methods and the kinds Telegram stored, albums of 3, 10 and 2 in order (by checksum), names and checksums as Telegram serves the files, the notices | opens and plays the media, checks the albums' colours |
-| 6, 8 | `r6` | `Contemplating...` then each status in the preview's frames, the Stop button, one answer, no frame after it | screen recording |
+| 6, 8 | `r6` | as `docs/design-status.md` amends row 6: `Думаю...`, then `Выполняю` by itself, its time from 10 s on and growing with the clock, then `Читаю образцы · Выполняю` until the end; no command in a frame, the Stop button, one answer, no frame in the 12 s after it | screen recording |
 | 7 | `r7` | the preview held the beginning of the answer twice, growing | screen recording |
 | 9 | `r9` | Stopped, no file or answer for 60 s, no frame 5 s after the Stop, the agent's last step | taps Stop, screen recording |
 | 10 | `r10` | the gateway restarted with a model key the provider refuses: one message, no preview; then restarted normally | says whether the message says the answer failed |
@@ -34,6 +34,20 @@ Everything runs by default; give row keys to run some (`run 2 11 X5`); `rows` li
 | X3, X4, X5 | a sticker, `x3`, `x4`, `x5 the plan is ready` | the same sticker back, the edit, pin and delete, the quote and the 🎉 effect id Telegram applied | says whether the effect played |
 | 12, 13, 14 | `r12`, `r14` | four widgets Telegram accepted whose HTML needs no network; nothing delivered while the owner plays with them; one action with its widget, answered within 15 s | screenshots, interacts inside the widgets, taps Ask Lumi |
 | 17 | `r17a`, `r17b` | the cron report during the next turn's preview, the approval prompt still there, the work going on after one tap | taps the approval once |
+
+## The live status rows
+
+Rows S4 to S14 are slice 2 of `docs/design-status.md`: the preview's status line and plan. Row 6 above is S1, S3 and S8.
+
+| Row | The owner sends | What the run checks in the record | What the owner does on iOS |
+|---|---|---|---|
+| S4 | `s4` | the gateway restarted with Hermes' heartbeat every 15 s: no "⏳ Работаю — N мин" message during a 50 s turn, the line's time growing with the clock past 30 s; then restarted with the environment the run had | says whether a still-working message appeared |
+| S6 | `s6` | the allow-once card, the preview under it reading `Жду подтверждения` with the plan the turn wrote, the tap on that very card, a different line after it; the command deletes a directory the row made under the state directory, and only that | looks at the preview, taps allow once; if the row stops early, taps Deny so the next row does not start inside a waiting turn |
+| S9 | `s9`, `s9b` | three items of the plan, the current one bold, then the window moved with the dropped item struck through (or Hermes' plain markers, noted as such); never more than three; one answer without any plan item; no frame in the 12 s after it; then in a new turn, reading the kept list shows no plan | screen recording, a screenshot of the task list |
+| S13 | `s13` | Stop while the answer grows under the plan: a Stopped message that stays, the partial answer once and without the plan, no frame 5 s after the tap, no answer in the 60 s after, the agent's last step within 5 s | taps Stop |
+| S14 | nothing | the kit itself sends two probe drafts with two lines in `<tg-thinking>`, one with a line break, one with `<br>`, and keeps each alive while asking | says whether each is visible, then whether it shows two lines; each answer goes into the report as a finding, not a pass or fail |
+
+A failed turn with a plan on screen has no row yet: the live failure row (10) breaks the model key before the turn starts, so no plan can be written first.
 
 Rows 12 to 14 cannot pass for now: since 2026-11-13 Telegram refuses widgets from general bots (`INPUT_MEDIA_WIDGET_NOT_ALLOWED`; `docs/design.md`, Acceptance).
 
