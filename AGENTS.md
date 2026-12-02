@@ -1,6 +1,6 @@
 # Working in hermes-telegram
 
-Read README.md and the design of the feature you change before changing anything: docs/design.md for the presentation surface, docs/business-inbox.md for the Business inbox, docs/subagent-card.md for the subagent card. A design's acceptance rows and the owner's decisions it records (for docs/design.md, also the answers in the linked PRD) are the requirements; do not narrow or widen them silently. A change that departs from a design updates that design in the same pull request.
+Read README.md and the design of the feature you change before changing anything: docs/design.md for the presentation surface, docs/business-inbox.md for the Business inbox, docs/subagent-card.md for subagent cards. A design's acceptance rows and the owner's decisions it records (for docs/design.md, also the answers in the linked PRD) are the requirements; do not narrow or widen them silently. A change that departs from a design updates that design in the same pull request.
 
 ## Rules
 
