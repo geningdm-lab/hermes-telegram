@@ -404,8 +404,8 @@ async def test_the_status_rows_pass_a_dry_run_on_a_synthetic_record(monkeypatch,
 
         acts = {
             "send the bot:  r6": lambda: (sent("r6"), frame("Думаю..."), frame("Выполняю"), frame("Выполняю · 10 с"),
-                                          frame("Выполняю · 20 с"), frame("Читаю образцы · Выполняю"),
-                                          frame("Читаю образцы · Выполняю · 10 с"), message("R6 done")),
+                                          frame("Выполняю · 20 с"), frame("Читаю образцы<br>Выполняю"),
+                                          frame("Читаю образцы<br>Выполняю · 10 с"), message("R6 done")),
             "send the bot:  s4": lambda: (sent("s4"), frame("Выполняю"), frame("Выполняю · 20 с"),
                                           frame("Выполняю · 30 с"), message("S4 done")),
             "send the bot:  s6": lambda: (sent("s6"), approval()),

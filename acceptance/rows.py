@@ -392,7 +392,8 @@ async def _after_final(run: Run, since: float, marker: str) -> tuple[list[tuple[
 
 
 @row("6", "The preview's line follows the work by itself, with the agent's headline", r6=(
-    "1. Run `sleep 14` in the terminal.\n2. Call telegram_status with text \"Читаю образцы\".\n"
+    # 25 s: the time shows from 10 s and moves with each 10 s refresh, so two timed frames need more than 20 s.
+    "1. Run `sleep 25` in the terminal.\n2. Call telegram_status with text \"Читаю образцы\".\n"
     "3. Run `sleep 14` in the terminal.\n4. Reply `R6 done`."))
 async def row_6(run: Run) -> None:
     # docs/design-status.md amends row 6: S1, S3 and S8 here, row 8 with them.
@@ -409,11 +410,11 @@ async def row_6(run: Run) -> None:
     timed = [(f.at, _seconds(t)) for f, t, st in zip(shown_frames, lines, states) if st == "Выполняю" and _seconds(t)]
     run.check("S3: from 10 s on, the line shows how long the terminal has run, and the time grows with the clock",
               any(secs >= 10 for _, secs in timed) and _ticking(timed), [secs for _, secs in timed])
-    headed = next((i for i, t in enumerate(states) if t == "Читаю образцы · Выполняю"), None)
+    headed = next((i for i, t in enumerate(states) if t == "Читаю образцы<br>Выполняю"), None)
     run.check("S8: the agent's status is a headline beside the live state, during the second terminal run",
               headed is not None and running is not None and headed > running, lines[-4:])
     run.check("S8: the headline stays until the turn ends", headed is not None
-              and all(t.startswith("Читаю образцы · ") for t in states[headed:]), states[headed or 0:][-4:])
+              and all(t.startswith("Читаю образцы<br>") for t in states[headed:]), states[headed or 0:][-4:])
     run.check("S1: no frame shows the command", not any("sleep" in f.text for f in shown_frames))
     run.check("every frame has the Stop button", shown_frames and all(f.can_stop for f in shown_frames),
               sum(not f.can_stop for f in shown_frames))
@@ -422,7 +423,7 @@ async def row_6(run: Run) -> None:
     late = [f for f in shown_frames if f.at > final_done]
     run.check("row 8: no frame after the final answer, a refresh cycle later", not late, len(late))
     await run.compare(asked.at, "Rows 6 and 8: does the recording show Думаю..., then Выполняю with a time from 10 s "
-                                "on, then «Читаю образцы · Выполняю», and after the answer no preview left? Stop the "
+                                "on, then «Читаю образцы» above «Выполняю», and after the answer no preview left? Stop the "
                                 "recording and keep it.")
 
 
@@ -626,15 +627,18 @@ async def row_s9(run: Run) -> None:
 
 @row("S13", "Stop with a plan on screen keeps the partial answer without the plan", s13=(
     f"1. Call todo_list with todos {json.dumps(_PLAN_FIRST[:2], ensure_ascii=False)}.\n"
-    "2. Write the numbers from one to three hundred in English words, one per line, starting with `one`, then a "
+    # One thousand: in the live run three hundred streamed in about 15 s, before the owner could tap Stop.
+    "2. Write the numbers from one to one thousand in English words, one per line, starting with `one`, then a "
     "last line `S13 done`.\n3. Then call todo_list with todos []."))
 async def row_s13(run: Run) -> None:
     asked = await run.send("s13")
     await run.rec.wait_for(lambda: any("Проверить адрес" in f.text and "one" in f.text.split()
                                        for f in frames(run.rec.sent(asked.at))),
                            timeout=120, what="a preview with the plan and the beginning of the answer")
-    stop = await run.expect("stopped_message_generation", "tap Stop on the preview, while it grows.", asked.at,
-                            timeout=120)
+    stop = await run.expect("stopped_message_generation", "tap Stop on the preview now, while the numbers grow.",
+                            asked.at, timeout=120)
+    if any("S13 done" in shown(m) for c, m in messages(run.rec.sent(asked.at)) if c.at < stop.at):
+        raise RuntimeError("the answer finished before the tap: run row S13 again and tap Stop sooner")
     run.say("    Stop reached the bot; watching the chat for 60 s.")
     await asyncio.sleep(60)
     calls = run.rec.sent(asked.at)
@@ -647,7 +651,7 @@ async def row_s13(run: Run) -> None:
     run.check("S13: no message carries the plan",
               not any(t in shown(m) for _, m in messages(calls) for t in _PLAN_TEXTS))
     run.check("S13: the preview stops within 5 s of the tap", not [f for f in frames(calls) if f.at > stop.at + 5])
-    run.check("S13: the stopped turn did not finish", not any("S13 done" in shown(m) for _, m in messages(calls)))
+    run.check("S13: the stopped turn did not finish", not any("S13 done" in shown(m) for _, m in after))
     steps = [m for m in agent_log(run.owner_id, asked.at) if m["role"] in ("assistant", "tool")]
     last = max((m["at"] for m in steps), default=asked.at)
     run.check("S13: the agent's last step is within 5 s of the tap", last <= stop.at + 5,

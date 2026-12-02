@@ -26,6 +26,7 @@ from gateway.session_context import clear_session_vars, set_session_vars
 from hermes_cli.middleware import run_tool_execution_middleware
 from hermes_cli.plugins import get_plugin_manager
 from hermes_telegram import preview, status
+import tools.todo_tool  # noqa: E402,F401  (todo_list's schema in Hermes' registry, as the gateway's discovery puts it)
 
 pytestmark = pytest.mark.e2e
 
@@ -227,7 +228,7 @@ async def test_a_headline_reaches_only_the_preview_of_the_calling_turn(sender):
     await adapter.on_processing_start(_event(adapter))
     old = adapter._preview(CHAT).token
     assert await adapter.set_preview_status(CHAT, None, status.headline("Готовлю\nитог"), old)
-    await _until(_a_frame(sender, lambda f: _line(f) == "Готовлю итог · Думаю..."), "the headline on one line")
+    await _until(_a_frame(sender, lambda f: _line(f) == "Готовлю итог<br>Думаю..."), "the headline, one line of its own")
     await adapter.on_processing_start(_event(adapter, message_id="10", source_message_id="10"))
     since = len(sender.standin.calls_of(*FRAMES))
     assert not await adapter.set_preview_status(CHAT, None, "Чужой заголовок", old)
@@ -249,7 +250,8 @@ async def test_the_plan_follows_writes_only(sender):
 
     await call({}, _result(first))  # a read of a list hydrated from history
     assert not [f for f in await _quiet(sender, 0) if "Проверить адрес" in _markdown(f)], "a read showed the plan"
-    await call({"todos": first}, _result(first))
+    # Live run of slice 2: a model wrote `todos` as a JSON string, which Hermes coerces before the tool runs.
+    await call({"todos": json.dumps(first, ensure_ascii=False)}, _result(first))
     await _until(plan_frame("- [x] Найти письмо\n- [ ] **Проверить адрес**\n- [ ] Показать точку"), "the plan")
     await call({"todos": second, "merge": True}, _result(second))
     await _until(plan_frame("- [ ] ~~Проверить адрес~~\n- [ ] **Спросить адрес**"), "the replaced plan")
