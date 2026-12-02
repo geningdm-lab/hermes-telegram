@@ -4,6 +4,7 @@ requests in front of a fake Telegram, the readers on Bot API types as core.teleg
 
 import argparse
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -459,3 +460,83 @@ async def test_the_status_rows_pass_a_dry_run_on_a_synthetic_record(monkeypatch,
 
     leaked = await run_rows(*world(final_s9="S9 done\n\nПоказать точку"), ("S9",))
     assert [what for what, ok, _ in leaked[0].checks if not ok] == ["S13: one answer, and no message carries the plan"]
+
+
+def _card_message(message_id: int, text: str, chat: dict = _CHAT) -> dict:
+    """A card as Telegram stores a rich message: its paragraphs as blocks (core.telegram.org, RichBlock)."""
+    return {"message_id": message_id, "date": 0, "chat": chat,
+            "rich_message": {"blocks": [{"type": "paragraph", "text": {"type": "plain", "text": text}}]}}
+
+
+def test_the_card_rows_follow_each_card_through_its_edits_pins_and_pin_lines() -> None:
+    # Rows C1 to C11 read a card's states from Telegram's answers. Bugs: Lumi's "C1 started" counted as a card;
+    # an edit of another chat's message with the same id counted for the card; the status words read with their
+    # activity; the owner's pin taken for the bot's pin line; a goal whose name the card's cut first line drops
+    # (the first live run: every card row timed out on cards that worked).
+    from acceptance.recorder import Call, Update
+    from hermes_telegram.cards import Card, CardState, render
+
+    goal = rows._goal(20, 20, "C1 alpha")
+    card_as_sent = Card(subagent_id="sa-0-1234abcd", bot="vtadevbot", profile="", chat_id="42", thread_id=None,
+                        reply_to="5", lang="en", task=goal, role="leaf", child_session_id="cs", parent_session_id="ps",
+                        parent_turn_id="pt", state=CardState.QUEUED, started_at=0.0, updated_at=0.0)
+    task = render(card_as_sent, 0.0, rich=False).splitlines()[0]
+    other_chat = {"id": 77, "type": "private", "first_name": "Someone"}
+    calls = [
+        Call(0.5, "sendMessage", {"chat_id": 42}, True, {"message_id": 899, "date": 0, "chat": _CHAT,
+                                                        "text": "C1 started"}, done=0.6),
+        Call(1.0, "sendRichMessage", {"chat_id": 42, "reply_parameters": {"message_id": 5}}, True,
+             _card_message(900, f"{task}\nwaiting to start")),
+        Call(2.0, "pinChatMessage", {"chat_id": 42, "message_id": 900, "disable_notification": True}, True, True),
+        Call(3.0, "editMessageText", {"chat_id": 42, "message_id": 900, "reply_markup": {"inline_keyboard": [[
+            {"text": "Stop", "callback_data": "ts:tok"}]]}}, True,
+             _card_message(900, f"{task}\nworking: 2 tool calls, last: terminal")),
+        Call(4.0, "editMessageText", {"chat_id": 77, "message_id": 900}, True,
+             _card_message(900, f"{task}\ndone", other_chat)),
+        Call(5.0, "editMessageText", {"chat_id": 42, "message_id": 900, "reply_markup": {"inline_keyboard": []}}, True,
+             _card_message(900, f"{task}\ndone\nSubagent id: sa-0-1234abcd")),
+        Call(6.0, "unpinChatMessage", {"chat_id": 42, "message_id": 900}, True, True),
+    ]
+    (card,) = rows.cards_seen(calls, "C1 alpha", 42)  # Lumi's "C1 started" is no card
+    assert (card.task, card.states) == (task, ["waiting to start", "working", "done"])
+    assert (len(card.pins), len(card.unpins), card.subagent_id, card.settled) == (1, 1, "sa-0-1234abcd", True)
+    assert card.stop_buttons() == [("Stop", "ts:tok")] and card.state_at(3.5) == "working"
+    assert rows.strays(calls, "C1 alpha", 42) == []
+    bot_line = Update(7.0, {"update_id": 1, "message": {"message_id": 950, "chat": _CHAT,
+                                                        "from": {"id": 1, "is_bot": True},
+                                                        "pinned_message": {"message_id": 900}}})
+    owners_pin = Update(8.0, {"update_id": 2, "message": {"message_id": 951, "chat": _CHAT,
+                                                          "from": {"id": 42, "is_bot": False},
+                                                          "pinned_message": {"message_id": 900}}})
+    assert [u.body["message_id"] for u in rows.pin_lines([bot_line, owners_pin], 900, 42)] == [950]
+
+
+def test_a_card_is_judged_by_how_hermes_reported_its_subagent_ended() -> None:
+    # Not by what the row asked the subagent to do: a failed subagent shown failed passes, one shown done fails.
+    goal = "Run `sleep 75` in the terminal. Then run `sleep 75` in the terminal. Then reply `C10 long done`."
+    batch = ("[ASYNC DELEGATION BATCH COMPLETE — d-1]\n...\n\n--- ✗ TASK 1/2: " + goal
+             + "  (status=interrupted, 12.0s) ---\n\n--- ✓ TASK 2/2: other  (status=completed) ---")
+    single = f"[ASYNC DELEGATION COMPLETE — d-2]\nOriginal goal: {goal}\nRole: leaf\nStatus: failed   API calls: 3"
+    inline = json.dumps({"results": [{"task_index": 0, "status": "completed", "summary": "ok"}]})
+    assert rows.delegation_outcome(["unrelated", batch], goal) == "stopped"
+    assert rows.delegation_outcome([single], goal) == "failed"
+    assert rows.delegation_outcome([inline], goal) == "done"
+    assert rows.delegation_outcome(["interrupted, but about something else"], goal) is None
+
+
+def test_a_row_restarts_the_gateway_with_its_settings_and_the_next_start_restores_the_homes(tmp_path: Path,
+                                                                                              monkeypatch) -> None:
+    # Rows C4 and C8. Bug: the inline delegation or the Russian language left on for every later row.
+    from ruamel.yaml import YAML
+
+    from acceptance import home
+
+    monkeypatch.setattr(home, "HOME", tmp_path / "hermes")
+    home.prepare(42, provider="anthropic", model="m", api="http://127.0.0.1:1", playbook="# p")
+    home.write_config({"delegation": {"gateway_mode": "inline"}, "display": {"language": "ru"}})
+    changed = YAML().load((tmp_path / "hermes" / "config.yaml").read_text())
+    assert changed["delegation"] == {"gateway_mode": "inline"}
+    assert changed["display"] == {"suppress_warning_notifications": True, "language": "ru"}  # merged, not replaced
+    home.write_config()
+    restored = YAML().load((tmp_path / "hermes" / "config.yaml").read_text())
+    assert "delegation" not in restored and restored["display"] == {"suppress_warning_notifications": True}

@@ -119,7 +119,11 @@ async def _run(args: argparse.Namespace) -> int:
         print(f"Open the chat with @{args.bot} on iOS. Each row says what to send or tap there, and asks here.")
         run = Run(rec=recorder, owner_id=owner, files=files, gateway=gateway, ask=_ask, pause=_pause,
                   sha={name: samples.sha256(path.read_bytes()) for name, path in files.items()})
-        for key in keys:
+        for n, key in enumerate(keys):
+            # A failed row may be the owner having stopped: each row left would wait its full time for them.
+            if results and not results[-1].passed and not await _ask(f"Row {results[-1].row} failed. Go on with "
+                                                                     f"row {key} ({len(keys) - n} left)?"):
+                break
             title, fn = ROWS[key]
             print(f"\n=== Row {key}: {title}")
             run.result = Result(key, title)

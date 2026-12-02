@@ -1,6 +1,6 @@
 # Design: subagent cards
 
-Status: design for owner review (PR #19), every question answered; slices 1 and 2 built, their live run pending. Date: 2026-12-02. A feature of its own, next to the presentation design in [design.md](design.md) and the [Business inbox](business-inbox.md).
+Status: design for owner review (PR #19), every question answered; slices 1 and 2 built; the live run's kit (slice 3) built, its run pending. Date: 2026-12-02. A feature of its own, next to the presentation design in [design.md](design.md) and the [Business inbox](business-inbox.md).
 
 ## Why
 
@@ -160,6 +160,7 @@ The plugin starts to depend on more Hermes names that are not a plugin API: `lis
 
 1. Cards and pins: hooks, store, refresh, the rich card with its details block, reply to the owner's message, pin and unpin with the pin's line deleted, continued and resumed subagents on their card, settling after a restart, the reply index and the card's language. Rows C1 to C9.
 2. Stop: the Stop button, its taps and notices. Rows C10 and C11.
+3. The live run: rows C1 to C11 in the acceptance kit (`acceptance/rows.py`, `acceptance/README.md`), run on `vtadevbot` with the owner's iOS client. The kit's gateway can now start with a row's settings over its own (`Gateway.start(config=...)`), for C4 and C8.
 
 ## Decisions and open questions
 

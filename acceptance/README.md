@@ -51,6 +51,23 @@ A failed turn with a plan on screen has no row yet: the live failure row (10) br
 
 Rows 12 to 14 cannot pass for now: since 2026-11-13 Telegram refuses widgets from general bots (`INPUT_MEDIA_WIDGET_NOT_ALLOWED`; `docs/design.md`, Acceptance).
 
+## The subagent card rows
+
+Rows C1 to C11 are `docs/subagent-card.md`: a card per subagent Lumi starts, pinned while it runs, and its Stop button. The acceptance agent delegates with `delegate_task`'s tasks array; each subagent runs two `sleep`s in the terminal, so its card is seen working and its tool count moves. A row finds its cards by their first line, the task, in the owner's chat only, and judges each card's end by the result Hermes delivered to Lumi (the task headers with their `status=`), not by what the row asked for.
+
+| Row | The owner sends | What the run checks in the record | What the owner does on iOS |
+|---|---|---|---|
+| C1 (C1, C2, C3, C6) | pins a message of their own, then `c1` | two cards, each a reply to `c1`, its first line exactly its task, one card per subagent and none elsewhere; each pinned silently before it was shown working and unpinned by its own id after its last edit; working again after Lumi's `C1 started` with a higher tool count; each ending as Hermes reported; a pin line per pin and the bot's attempt to delete it (a refusal is a finding); no unpin of the owner's pin; nothing sent to the bot while Details is opened | while both cards are pinned, says what the pinned bar shows; opens and closes Details on a card |
+| C7 | a reply to the card of `C1 beta` with `c7` | the text that reached Lumi holds the card as it reads now: its task, its final state and its subagent id (Lumi's own answer is noted, not judged) | swipes the card to reply |
+| C4 | `/new`, then `c4`, then `/new` | the gateway restarted with `delegation.gateway_mode: inline` and a new session (a session keeps the mode it was built with): delegate_task returned the result before Lumi answered; the preview went on after the card; the card as C1's; then restarted normally, and a new session again | says whether the preview stayed under the card |
+| C5 | `c5` | the gateway restarted while the card is pinned and working: the card then stopped and unpinned; if Hermes resumes the subagent, it runs again on the same card and ends unpinned | looks at the card |
+| C8 | `c8` | the gateway restarted with `display.language: ru` (the acceptance gateway never inherits `HERMES_LANGUAGE`): the card's states, Details and Stop in Russian; then restarted normally | looks at the card |
+| C9 | `c9` | Lumi keeps the subagent id `delegate_task` returns; in the turn with its result she continues it and starts a new one: one card each; the first unpinned, pinned again, shown working, naming run 2; the new one replies to nothing, pinned and unpinned; Lumi's turns for both results done before the next row | looks at both cards |
+| C10 | `c10`, then a tap | Stop on the long card while the short one still works: the tap answered `Stopping` (and Telegram took the answer), the card stopping within 5 s, then stopped; the short one worked on and ended as reported; Hermes told Lumi the long one was interrupted and the short one completed | taps Stop once |
+| C11 | `c11`, then two fast taps | each distinct tap answered, and Telegram took each answer: the first `Stopping`, a later one `Already stopping` (or "finished" after the end); one stop only; a second tap that never reached the bot is a finding | taps Stop twice fast |
+
+Run C7 after C1: it replies to C1's card. Failed and stalled outcomes, a tap from an earlier run and a tap by a user the bot does not admit cannot be made live in a private chat; `checks/test_cards.py` and `checks/test_card_stop.py` cover them. A row that waits for a card to be final and unpinned, or for Lumi's turn with the results, does not start the next row before.
+
 ## The Business inbox rows
 
 Rows B1 to BL are slice 3 of `docs/business-inbox.md`: the bot connected to the owner's own account, kept chats read back through `hermes telegram inbox`. The acceptance home sets `business_inbox` for the owner's id. They need a second Telegram account the owner holds (another phone number, added in the iOS app's account switcher): the "other person" of the chat. The bot is given only the chat with that account. One business bot may be connected to an account at a time (core.telegram.org/api/bots/connected-business-bots), so connecting vtadevbot replaces any other.

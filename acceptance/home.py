@@ -98,15 +98,39 @@ def prepare(owner_id: int, *, provider: str, model: str, api: str, playbook: str
         "skills": {"creation_nudge_interval": 0},
         "memory": {"nudge_interval": 0},
     }
-    with open(HOME / "config.yaml", "w", encoding="utf-8") as out:
-        YAML().dump(config, out)
+    for name in ("config.yaml", BASE_CONFIG):
+        with open(HOME / name, "w", encoding="utf-8") as out:
+            YAML().dump(config, out)
     (HOME / "SOUL.md").write_text(playbook, encoding="utf-8")
     return HOME
 
 
+BASE_CONFIG = ".config-base.yaml"  # the home's own config; a row's start with ``config`` changes a copy of it
+
+
+def _merged(base: dict, changes: dict) -> dict:
+    out = dict(base)
+    for key, value in changes.items():
+        out[key] = _merged(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) else value
+    return out
+
+
+def write_config(changes: Optional[dict] = None) -> None:
+    """``config.yaml`` as ``prepare`` wrote it, with a row's ``changes`` on top (none: the home's own)."""
+    base_path = HOME / BASE_CONFIG
+    if not base_path.exists():
+        return  # a home from before this file existed: its config.yaml is the base
+    yaml = YAML()
+    with open(base_path, encoding="utf-8") as src:
+        base = yaml.load(src)
+    with open(HOME / "config.yaml", "w", encoding="utf-8") as out:
+        yaml.dump(_merged(dict(base), changes or {}), out)
+
+
 class Gateway:
     """The gateway child serving the bot; ``broken`` starts it with a model key the provider refuses,
-    ``notify_interval`` with Hermes' long-running heartbeat every that many seconds instead of 180."""
+    ``notify_interval`` with Hermes' long-running heartbeat every that many seconds instead of 180, ``config``
+    with those settings over the home's own (each start without it restores the home's own)."""
 
     def __init__(self, owner_id: int) -> None:
         self.owner_id = owner_id
@@ -115,6 +139,7 @@ class Gateway:
 
     def _env(self, broken: bool, notify_interval: Optional[int] = None) -> dict[str, str]:
         env = dict(os.environ)
+        env.pop("HERMES_LANGUAGE", None)  # the home's display.language decides (rows C1 to C11, English; C8 Russian)
         missing = [k for k in ("TELEGRAM_BOT_TOKEN",) if not env.get(k)]
         if missing or not any(env.get(k) for k in _KEY_VARS):
             raise SystemExit("Run under `op run --env-file acceptance/op.env`: the bot token and a model key "
@@ -132,8 +157,10 @@ class Gateway:
             env["HERMES_AGENT_NOTIFY_INTERVAL"] = str(notify_interval)  # gateway/run_turn.py:1978
         return env
 
-    def start(self, *, broken: bool = False, notify_interval: Optional[int] = None, timeout: float = 90.0) -> None:
+    def start(self, *, broken: bool = False, notify_interval: Optional[int] = None, config: Optional[dict] = None,
+              timeout: float = 90.0) -> None:
         self.stop()
+        write_config(config)
         log_path = HOME / "logs" / "gateway.log"
         before = log_path.stat().st_size if log_path.exists() else 0
         with open(self.console, "a", encoding="utf-8") as console:
