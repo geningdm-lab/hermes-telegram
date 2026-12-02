@@ -140,6 +140,9 @@ async def _run(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
+    # `op run` passes the run's output through itself to mask secrets, so stdout is a pipe and Python would buffer
+    # it in blocks: an instruction printed after a prompt would stay unseen while the run waits for the owner.
+    sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
     parser = argparse.ArgumentParser(prog="python -m acceptance")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("rows")
