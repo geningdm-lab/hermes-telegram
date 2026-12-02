@@ -471,10 +471,16 @@ def _card_message(message_id: int, text: str, chat: dict = _CHAT) -> dict:
 def test_the_card_rows_follow_each_card_through_its_edits_pins_and_pin_lines() -> None:
     # Rows C1 to C11 read a card's states from Telegram's answers. Bugs: Lumi's "C1 started" counted as a card;
     # an edit of another chat's message with the same id counted for the card; the status words read with their
-    # activity; the owner's pin taken for the bot's pin line.
+    # activity; the owner's pin taken for the bot's pin line; a goal whose name the card's cut first line drops
+    # (the first live run: every card row timed out on cards that worked).
     from acceptance.recorder import Call, Update
+    from hermes_telegram.cards import Card, CardState, render
 
-    task = "Run `sleep 20` in the terminal. Then run `sleep 20` in the terminal. Then reply `C1 alpha done`."
+    goal = rows._goal(20, 20, "C1 alpha")
+    card_as_sent = Card(subagent_id="sa-0-1234abcd", bot="vtadevbot", profile="", chat_id="42", thread_id=None,
+                        reply_to="5", lang="en", task=goal, role="leaf", child_session_id="cs", parent_session_id="ps",
+                        parent_turn_id="pt", state=CardState.QUEUED, started_at=0.0, updated_at=0.0)
+    task = render(card_as_sent, 0.0, rich=False).splitlines()[0]
     other_chat = {"id": 77, "type": "private", "first_name": "Someone"}
     calls = [
         Call(0.5, "sendMessage", {"chat_id": 42}, True, {"message_id": 899, "date": 0, "chat": _CHAT,

@@ -1183,8 +1183,11 @@ _FINAL_STATES = {"done", "failed", "stopped", "stalled", "never started", "ended
                  "готово", "ошибка", "остановлен", "завис", "не запустился", "закончил, итог неизвестен"}
 
 
-def _goal(first: int, second: int, marker: str) -> str:
-    return f"Run `sleep {first}` in the terminal. Then run `sleep {second}` in the terminal. Then reply `{marker}`."
+def _goal(first: int, second: int, name: str) -> str:
+    """A subagent's goal that opens with its ``name``: a card's first line is the task cut to 80 characters
+    (hermes_telegram/cards.py TASK_LINE_CHARS), and that line is all the owner and the record find a card by."""
+    return (f"{name}: run `sleep {first}` in the terminal, then run `sleep {second}` in the terminal, "
+            f"then reply `{name} done`.")
 
 
 def _delegate(*goals: str) -> str:
@@ -1357,10 +1360,10 @@ def _check_card(run: Run, card: CardSeen, name: str, goal: str, outcomes: list[s
 
 
 @row("C1", "One card per subagent, a reply to the owner's message, pinned while it runs", c1=(
-    f"1. {_delegate(_goal(20, 20, 'C1 alpha done'), _goal(25, 25, 'C1 beta done'))}.\n2. Reply `C1 started`.\n"
+    f"1. {_delegate(_goal(20, 20, 'C1 alpha'), _goal(25, 25, 'C1 beta'))}.\n2. Reply `C1 started`.\n"
     "When the result of these subagents comes back to you, reply `C1 results`."))
 async def row_c1(run: Run) -> None:
-    alpha, beta = _goal(20, 20, "C1 alpha done"), _goal(25, 25, "C1 beta done")
+    alpha, beta = _goal(20, 20, "C1 alpha"), _goal(25, 25, "C1 beta")
     since = time.time()
     await run.pause("C3: pin one of your own messages in this chat (press and hold it, Pin), so the run can see the "
                     "cards leave it pinned; then press Enter.")
@@ -1384,7 +1387,7 @@ async def row_c1(run: Run) -> None:
     alpha_card = cards[0]
     run.check("C6: the card has a Details block (it went as a rich message)", of_type(alpha_card.message, "details"))
     details_at = time.time()
-    await run.pause("C6: on the «C1 alpha done» card, open Details, watch it for 15 s while the card updates, and "
+    await run.pause("C6: on the «C1 alpha» card, open Details, watch it for 15 s while the card updates, and "
                     "close it; then press Enter.")
     run.check("C6: opening and closing Details sent the bot nothing",
               not [u for u in run.rec.delivered(details_at) if run._owners(u)])
@@ -1432,7 +1435,7 @@ async def row_c7(run: Run) -> None:
     if card is None or not card.final:
         raise RuntimeError("Row C7 replies to the finished card of row C1: run C1 first.")
     since = time.time()
-    asked = await run.expect("message", "reply to the card of «C1 beta done» (swipe it left) with:  c7", since,
+    asked = await run.expect("message", "reply to the card of «C1 beta» (swipe it left) with:  c7", since,
                              match=lambda u: (u.body.get("reply_to_message") or {}).get("message_id") == card.message_id)
     sent = await run.reply(asked.at, "C7 ", quiet=5)
     heard = [_plain_markdown(t) for t in incoming(run.owner_id, asked.at - 1) if "c7" in t.lower()]
@@ -1455,9 +1458,9 @@ async def _fresh_session(run: Run, why: str) -> None:
 
 
 @row("C4", "In a turn that waits for its subagent, the card works and the preview stays", c4=(
-    f"1. {_delegate(_goal(15, 15, 'C4 child done'))}.\n2. Reply `C4 done`."))
+    f"1. {_delegate(_goal(15, 15, 'C4 child'))}.\n2. Reply `C4 done`."))
 async def row_c4(run: Run) -> None:
-    goal = _goal(15, 15, "C4 child done")
+    goal = _goal(15, 15, "C4 child")
     run.say("    Restarting the gateway with delegation.gateway_mode inline...")
     await asyncio.to_thread(run.gateway.start, config={"delegation": {"gateway_mode": "inline"}})
     try:
@@ -1486,7 +1489,7 @@ async def row_c4(run: Run) -> None:
 
 
 @row("C5", "A gateway restart while a subagent runs leaves its card final and unpinned", c5=(
-    f"1. {_delegate(_goal(60, 60, 'C5 child done'))}.\n2. Reply `C5 started`."))
+    f"1. {_delegate(_goal(60, 60, 'C5 child'))}.\n2. Reply `C5 started`."))
 async def row_c5(run: Run) -> None:
     asked = await run.send("c5")
     await run.reply(asked.at, "C5 started", quiet=0)
@@ -1508,7 +1511,7 @@ async def row_c5(run: Run) -> None:
 
 
 @row("C8", "The card speaks the profile's language", c8=(
-    f"1. {_delegate(_goal(15, 15, 'C8 child done'))}.\n2. Reply `C8 done`.\n"
+    f"1. {_delegate(_goal(15, 15, 'C8 child'))}.\n2. Reply `C8 done`.\n"
     "When the result of this subagent comes back to you, reply `C8 results`."))
 async def row_c8(run: Run) -> None:
     run.say("    Restarting the gateway with display.language ru...")
@@ -1530,11 +1533,11 @@ async def row_c8(run: Run) -> None:
 
 
 @row("C9", "In the turn with the results, a new subagent gets a card, a continued one runs on its own", c9=(
-    f"1. {_delegate(_goal(10, 10, 'C9 first done'))}. Keep the subagent id it returns in `subagent_ids`.\n"
+    f"1. {_delegate(_goal(10, 10, 'C9 first'))}. Keep the subagent id it returns in `subagent_ids`.\n"
     "2. Reply `C9 started`.\n"
     "When the result of that subagent comes back to you: 1. Call delegate_task with action continue, subagent_id the "
-    f"id you kept, and message \"{_goal(10, 10, 'C9 again done')}\". "
-    f"2. {_delegate(_goal(10, 10, 'C9 second done'))}. 3. Reply `C9 continued`.\n"
+    f"id you kept, and message \"{_goal(10, 10, 'C9 again')}\". "
+    f"2. {_delegate(_goal(10, 10, 'C9 second'))}. 3. Reply `C9 continued`.\n"
     "When the results of those two come back to you, reply `C9 results` for each."))
 async def row_c9(run: Run) -> None:
     asked = await run.send("c9")
@@ -1565,15 +1568,15 @@ async def row_c9(run: Run) -> None:
 
 
 @row("C10", "Stop on one card stops that subagent only", c10=(
-    f"1. {_delegate(_goal(75, 75, 'C10 long done'), _goal(45, 45, 'C10 short done'))}.\n2. Reply `C10 started`.\n"
+    f"1. {_delegate(_goal(75, 75, 'C10 long'), _goal(45, 45, 'C10 short'))}.\n2. Reply `C10 started`.\n"
     "When the result of these subagents comes back to you, reply `C10 results`."))
 async def row_c10(run: Run) -> None:
-    long_goal, short_goal = _goal(75, 75, "C10 long done"), _goal(45, 45, "C10 short done")
+    long_goal, short_goal = _goal(75, 75, "C10 long"), _goal(45, 45, "C10 short")
     asked = await run.send("c10")
     await run.reply(asked.at, "C10 started", quiet=0)
     (long_card,) = await _cards(run, asked.at, ["C10 long"], lambda cs: bool(cs[0].stop_buttons()), timeout=120,
                                 what="the long card with its Stop button")
-    tap = await run.expect("callback_query", "on the card of «C10 long done», tap Stop once (now, while both work).",
+    tap = await run.expect("callback_query", "on the card of «C10 long», tap Stop once (now, while both work).",
                            asked.at, match=lambda u: str(u.body.get("data", "")).startswith("ts:")
                            and (u.body.get("message") or {}).get("message_id") == long_card.message_id)
     answer = await _answer(run, tap)
@@ -1600,14 +1603,14 @@ async def row_c10(run: Run) -> None:
 
 
 @row("C11", "A second tap on Stop changes nothing", c11=(
-    f"1. {_delegate(_goal(60, 60, 'C11 child done'))}.\n2. Reply `C11 started`.\n"
+    f"1. {_delegate(_goal(60, 60, 'C11 child'))}.\n2. Reply `C11 started`.\n"
     "When the result of this subagent comes back to you, reply `C11 results`."))
 async def row_c11(run: Run) -> None:
     asked = await run.send("c11")
     await run.reply(asked.at, "C11 started", quiet=0)
     (card,) = await _cards(run, asked.at, ["C11 child"], lambda cs: bool(cs[0].stop_buttons()), timeout=120,
                            what="the card with its Stop button")
-    first = await run.expect("callback_query", "on the card of «C11 child done», tap Stop twice, as fast as you can.",
+    first = await run.expect("callback_query", "on the card of «C11 child», tap Stop twice, as fast as you can.",
                              asked.at, match=lambda u: (u.body.get("message") or {}).get("message_id") == card.message_id)
     await run.settle(first.at, 5)
     taps = list({str(u.body.get("id")): u for u in run.rec.delivered(first.at, "callback_query")
