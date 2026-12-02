@@ -139,6 +139,7 @@ class Gateway:
 
     def _env(self, broken: bool, notify_interval: Optional[int] = None) -> dict[str, str]:
         env = dict(os.environ)
+        env.pop("HERMES_LANGUAGE", None)  # the home's display.language decides (rows C1 to C11, English; C8 Russian)
         missing = [k for k in ("TELEGRAM_BOT_TOKEN",) if not env.get(k)]
         if missing or not any(env.get(k) for k in _KEY_VARS):
             raise SystemExit("Run under `op run --env-file acceptance/op.env`: the bot token and a model key "

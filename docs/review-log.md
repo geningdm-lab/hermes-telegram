@@ -631,3 +631,39 @@ Review: Codex `gpt-6.2-astra`, effort `high`, scope `branch:subagent-cards/1-car
 | Finding | Evidence | What would reopen it |
 |---|---|---|
 | [P3] The bot-message record keeps a stale keyboard for a card | a card is recorded with kind `card` (`checks/test_cards.py`, `test_a_subagent_of_the_owners_turn_gets_a_card_replying_to_the_owner_pinned_silently`), and `telegram_message` edits only kind `text` (`hermes_telegram/tools.py:563`): no generic edit reads that keyboard. | A tool that edits cards. |
+
+## Subagent cards, slice 3 (acceptance kit)
+
+Review: Codex `gpt-6.2-astra`, effort `high`, scope `branch:subagent-cards/2-stop` (`a836cbc`) at `f614eda`, 2026-12-02 (docs/subagent-card.md, acceptance/README.md). Twenty-one findings: nineteen accepted and fixed, two accepted in part. The tests named are in `checks/test_acceptance_kit.py`; the rows themselves run only live.
+
+### Accepted and fixed
+
+| Finding | Fix |
+|---|---|
+| [P1] C1 counts Lumi's `C1 started` as a card | cards are found per subagent by its own marker, one card each; `test_the_card_rows_follow_each_card_through_its_edits_pins_and_pin_lines` holds that three-message record |
+| [P1] C4's restart does not switch the session's delegation mode | the owner sends `/new` after each mode switch, and C4 checks that `delegate_task` returned the result before Lumi answered |
+| [P1] C9 looks for a finished child in `action=list` | the playbook keeps `subagent_ids` from the dispatch and continues that id |
+| [P2] Card evidence is not bound to the chat | `cards_seen` keys every edit and pin by chat and message id; a card sent elsewhere fails the row (`strays`); same test |
+| [P2] The first line is checked for the marker only | it must equal the dispatched task |
+| [P2] C2 passes a plugin that stops refreshing after the answer | each subagent has two tool steps; C1 requires a working edit after the answer's delivery with a higher tool count |
+| [P2] Outcomes are judged by what the row asked for | each card is compared with the result Hermes delivered to Lumi (`delegation_outcome`); failed and stalled are noted as not run live; `test_a_card_is_judged_by_how_hermes_reported_its_subagent_ended` |
+| [P2] Pins are checked for existence, not order, and the unpin is not awaited | pinned before the first working state, unpinned after the last edit, every pin undone (`CardSeen.settled`), waited for |
+| [P2] A surviving pin line is excused without a refusal | each pin line must have a delete attempt; only a refused attempt is a finding |
+| [P2] C6 passes without Details being opened | the card must hold a Details block, the owner confirms opening and closing, and the edit experiment is recorded as not observed when no edit came |
+| [P2] C7 judges the model's answer | the text that reached Lumi must hold the card's task, final state and id; Lumi's answer is a note |
+| [P2] C5 may restart around a card that never ran | it waits for the card pinned and working first |
+| [P2] Rows move on before Lumi's result turns | C8, C9, C10 and C11 wait for their result replies; C9 for both |
+| [P2] C9 accepts first-run evidence for run 2 | run 2 needs a pin after the first unpin and a working state after it; the new card must be pinned and settled |
+| [P2] C10 may tap after the sibling ended, and accepts a late stopping edit | the sibling must be working at the tap (else the row is run again) and the stopping edit come within 5 s |
+| [P2] C10 accepts any "interrupted" text | the long task's own header must say interrupted and the short one's completed |
+| [P2] Callback answers are read without Telegram's answer | each tap's answer is matched by query id and must be taken by Telegram; taps are counted once per query id |
+| [P2] C11 fails a tap answered after the end, and passes on one tap | "finished" after the end is accepted, a repeated tap that never arrived is a finding, and the cases a private chat cannot make are noted |
+| [P2] The language leaks from the launching shell | the acceptance gateway drops `HERMES_LANGUAGE`; C8 also checks Details and Stop in Russian |
+| [P2] Single subagents use `goal`, which the model's schema does not offer | every row uses the tasks array |
+
+### Accepted in part
+
+| Finding | What was done, and what was not |
+|---|---|
+| [P3] Pinned bar and topic observations | asked while both cards are pinned, including whether several pins show; a pin in a private chat's topic is noted as not observed, since the acceptance chat has no topics |
+| [P2] Failed and stalled outcomes have no live row | the rows judge every outcome by Hermes' report, so a failure is not mistaken for a pass; making a subagent fail or stall on purpose is not added, and the report says those outcomes were not run live |
