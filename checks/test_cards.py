@@ -125,7 +125,7 @@ def test_the_card_names_its_task_first_and_hides_the_details():
 
 
 def test_a_long_task_leaves_the_id_in_what_hermes_keeps_for_a_reply():
-    # Hermes keeps 2000 characters of a sent text; a reply must still carry the subagent id (S7).
+    # Hermes keeps 2000 characters of a sent text; a reply must still carry the subagent id (C7).
     card = Card.new(_report(child_goal="Read the long paper " * 300), _place(), bot="1",
                     reply_to=None, now=T0)
     for rich in (True, False):
@@ -234,7 +234,7 @@ async def test_a_subagent_of_the_owners_turn_gets_a_card_replying_to_the_owner_p
     (pinned,) = bot.of("pinChatMessage")
     assert (pinned["message_id"], pinned["disable_notification"]) == (int(card.message_id), True)
     assert card.pinned and card.state is CardState.QUEUED
-    # The agent's message tools leave it alone (they edit only texts), and a reply quotes it (S7).
+    # The agent's message tools leave it alone (they edit only texts), and a reply quotes it (C7).
     assert adapter._bot_message(OWNER, card.message_id)["kind"] == "card"
     from gateway import rich_sent_store
     assert "`sa-1`" in rich_sent_store.lookup(OWNER, card.message_id)
@@ -266,7 +266,7 @@ async def test_its_end_edits_the_card_and_unpins_it_by_its_message_id(adapter):
 
 
 async def test_a_continued_subagent_runs_again_on_its_card_pinned_again_from_any_context(adapter):
-    # S9: no second card, even when the resume runs in no turn at all.
+    # C9: no second card, even when the resume runs in no turn at all.
     card = await _start(adapter)
     adapter.card_stopped(StopReport(child_session_id="cs-sa-1", state=CardState.DONE), T0 + 60)
     await _quiet(adapter)
