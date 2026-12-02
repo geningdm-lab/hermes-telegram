@@ -10,12 +10,29 @@ from hermes_telegram.status import (ApprovalOpened, ApprovalSettled, CallEnded, 
                                     ModelFailed, ModelRequested, PlanItem)
 
 
-def test_a_tool_is_named_in_russian_by_what_it_does_never_by_its_name_or_arguments():
-    # S1: Hermes' own Russian verb, read past the profile's language; else the plugin's table; else a generic one.
-    assert status.label("web_search") == "Ищу в интернете"
-    assert status.label("terminal") == "Выполняю"
+@pytest.fixture
+def catalogs(tmp_path, monkeypatch):
+    """Hermes' bundled catalogs replaced by these files (agent/i18n.py reads HERMES_BUNDLED_LOCALES)."""
+    from agent.i18n import reset_language_cache
+
+    def write(**files: str) -> None:
+        for lang, text in files.items():
+            (tmp_path / f"{lang}.yaml").write_text(text, encoding="utf-8")
+        monkeypatch.setenv("HERMES_BUNDLED_LOCALES", str(tmp_path))
+        reset_language_cache()
+    yield write
+    monkeypatch.undo()
+    reset_language_cache()
+
+
+def test_a_tool_is_named_in_russian_by_what_it_does_never_in_english_or_by_its_name(catalogs):
+    # S1, owner decision 4: Hermes' own Russian verb; one its Russian catalog lacks falls back to English inside
+    # Hermes' t(), and is not shown; then the plugin's table; then a generic phrase, never the tool's name.
+    catalogs(en='display:\n  verb:\n    read_file: "Reading"\n    web_search: "Searching the web"\n',
+             ru='display:\n  verb:\n    read_file: "Читаю"\n')
+    assert status.label("read_file") == "Читаю"
+    assert status.label("web_search") == "Использую инструмент"
     assert status.label("browser_exec") == "Работаю с сайтом"
-    assert status.label("telegram_send") == "Отправляю в чат"
     assert status.label("mcp_gmail_send_message") == "Использую инструмент"
 
 
@@ -23,8 +40,8 @@ def test_running_calls_are_counted_by_their_own_start_and_end_whatever_order_the
     # S2, S3: two calls without ids ending in reverse order; a FIFO by name would leave the finished one shown.
     state = LiveState(started_at=0.0)
     first, second = object(), object()
-    state.apply(CallStarted(first, "web_search", False), 1.0)
-    state.apply(CallStarted(second, "read_file", False), 1.0)
+    state.apply(CallStarted(first, "Ищу в интернете", False), 1.0)
+    state.apply(CallStarted(second, "Читаю", False), 1.0)
     assert state.text == "Читаю и ещё 1"
     state.apply(CallEnded(second), 2.0)
     assert state.text == "Ищу в интернете"
@@ -45,7 +62,7 @@ def test_running_calls_are_counted_by_their_own_start_and_end_whatever_order_the
 ])
 def test_the_line_follows_model_errors_and_approvals_by_precedence(events, expected):
     state = LiveState(started_at=0.0)
-    state.apply(CallStarted(object(), "terminal", False), 0.0)
+    state.apply(CallStarted(object(), "Выполняю", False), 0.0)
     for event in events:
         state.apply(event, 1.0)
     if expected == "Думаю...":
@@ -56,7 +73,7 @@ def test_the_line_follows_model_errors_and_approvals_by_precedence(events, expec
 def test_a_subagents_tool_is_shown_as_the_agents():
     # S7.
     state = LiveState(started_at=0.0)
-    state.apply(CallStarted(object(), "web_search", True), 0.0)
+    state.apply(CallStarted(object(), "Ищу в интернете", True), 0.0)
     assert state.text == "Агент: Ищу в интернете"
 
 
@@ -65,7 +82,7 @@ def test_the_line_shows_how_long_a_state_has_lasted_from_ten_seconds_on():
     state = LiveState(started_at=100.0)
     assert state.line("", 109.9) == "Думаю..."
     assert state.line("", 112.0) == "Думаю... · 12 с"
-    state.apply(CallStarted(object(), "web_search", False), 112.0)  # a new state starts its own clock
+    state.apply(CallStarted(object(), "Ищу в интернете", False), 112.0)  # a new state starts its own clock
     assert state.line("", 115.0) == "Ищу в интернете"
     assert state.line("Проверяю доставку", 177.0) == "Проверяю доставку · Ищу в интернете · 1 мин 5 с"
 
@@ -82,7 +99,7 @@ def test_the_headline_is_one_line_and_a_long_one_is_cut_before_the_live_state():
     assert len(status.headline("я" * 300)) == status.HEADLINE_MAX
     state = LiveState(started_at=0.0)
     for _ in range(40):  # a live state long enough to push the line past its cap
-        state.apply(CallStarted(object(), "mcp_tool", True), 0.0)
+        state.apply(CallStarted(object(), "Использую инструмент", True), 0.0)
     line = state.line(status.headline("я" * 300), 100.0)
     assert len(line) <= status.LINE_MAX and line.endswith("Агент: Использую инструмент и ещё 39 · 1 мин 40 с")
 

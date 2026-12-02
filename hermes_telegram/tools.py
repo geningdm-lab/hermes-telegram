@@ -17,6 +17,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+from . import status
 from .delivery import Receipt, album_chunks, collecting_notices, combined_notice
 from .turn import AdmittedTurn, Turn, TurnRefused, as_tool_send, live_adapter, on_gateway_loop
 
@@ -416,11 +417,11 @@ STATUS_SCHEMA: dict[str, Any] = {
 }
 
 
-async def _set_status(adapter: Any, turn: Turn, text: str) -> dict[str, Any]:
+async def _set_status(adapter: Any, turn: Turn, headline: str, token: Any) -> dict[str, Any]:
     adapter.admitted_turn(turn)
-    shown = await adapter.set_preview_status(turn.chat_id, turn.thread_id, text)
-    return {"status": text, "shown": shown,
-            **({} if shown else {"note": "This chat has no preview now (group chats have none)."})}
+    shown = await adapter.set_preview_status(turn.chat_id, turn.thread_id, headline, token)
+    return {"status": headline, "shown": shown,
+            **({} if shown else {"note": "This turn has no preview now (group chats have none)."})}
 
 
 async def telegram_status(args: dict[str, Any], **_: Any) -> str:
@@ -432,8 +433,9 @@ async def telegram_status(args: dict[str, Any], **_: Any) -> str:
         text = args.get("text")
         if not isinstance(text, str) or not text.strip():
             raise TurnRefused("text must be a non-empty string.")
+        token = status.current()  # the calling turn's preview, read here in the turn's own context
         runner, adapter = live_adapter()
-        result = await on_gateway_loop(runner, lambda: _set_status(adapter, turn, text.strip()[:120]))
+        result = await on_gateway_loop(runner, lambda: _set_status(adapter, turn, status.headline(text), token))
     except TurnRefused as refused:
         return tool_error(str(refused))
     return json.dumps(result)

@@ -84,6 +84,7 @@ class Preview:
     plan: tuple[statusline.PlanItem, ...] = ()  # the agent's todo_list, as last written in this turn
     token: Optional[statusline.TurnToken] = None
     status_frame_due: bool = False
+    status_changed_at: float = 0.0
     text: str = ""  # the stream's current segment, as the agent wrote it
     sealed: list[str] = field(default_factory=list)  # prepared text of the segment already in the chat
     pause_pending: bool = False  # Hermes paused typing in this chat: the next message here may be the final
@@ -213,9 +214,17 @@ class PreviewMixin:
                           metadata=dict(_thread_metadata_for_event(event) or {}), draft_id=draft_id,
                           draft_ids={draft_id})
         self._previews()[key] = preview
-        preview.token = statusline.bind(functools.partial(self._on_status_event, preview))
+        preview.token = statusline.bind(functools.partial(self._on_status_event, preview), event)
         self.__dict__["_hermes_telegram_preview_loop"] = asyncio.get_running_loop()
-        await self._push_frame(preview)
+        try:
+            await self._push_frame(preview)
+        except asyncio.CancelledError:
+            # Cancelled before the turn's processing began (a Stop on a queued follow-up's first frame): nothing
+            # will complete this preview, so it goes now, with its token.
+            if self._previews().get(key) is preview:
+                self._previews().pop(key, None)
+            self._close_preview(preview)
+            raise
         self._spawn(preview, self._keep_alive(preview))
 
     async def on_processing_complete(self, event: Any, outcome: Any) -> None:
@@ -242,7 +251,9 @@ class PreviewMixin:
                 return TRANSIENT
             body = preview.unsent_markdown()
             kwargs = self._thread_kwargs_for_draft(preview.chat_id, preview.metadata)
-            outcome = REFUSED if self._rich_unsafe_here(body) else await self._send_rich_frame(preview, body, kwargs)
+            # The guards read everything the frame shows: the line and the plan are text too.
+            shown = "\n".join((preview.line, statusline.plan_markdown(preview.plan), body))
+            outcome = REFUSED if self._rich_unsafe_here(shown) else await self._send_rich_frame(preview, body, kwargs)
             if outcome in (REFUSED, TRANSIENT):
                 # The plain frame is short text without markup: Telegram refusing that refuses drafts here
                 # (private topics may), not this frame's content.
@@ -422,44 +433,61 @@ class PreviewMixin:
 
     # --- what the agent and the user do -----------------------------------------------------------------
 
-    async def set_preview_status(self, chat_id: str, thread_id: Optional[str], status: str) -> bool:
-        """``telegram_status``: the headline of the preview's status line from now on; True when a preview
-        shows it."""
+    async def set_preview_status(self, chat_id: str, thread_id: Optional[str], headline: str,
+                                 token: Optional[statusline.TurnToken]) -> bool:
+        """``telegram_status``: the headline of the status line of the preview of the calling turn (``token``),
+        from now on; True when that preview is live. A turn whose preview another turn's replaced sets nothing."""
         preview = self._preview(chat_id, thread_id)
-        if preview is None or not preview.live:
+        if preview is None or not preview.live or token is None or preview.token is not token:
             return False
-        preview.headline = statusline.headline(status)
-        return await self._push_frame(preview) == OK
+        if headline != preview.headline:
+            preview.headline = headline
+            self._status_changed(preview)
+        return True
 
     def _heartbeat_beside_preview(self, chat_id: Any, thread_id: Any, metadata: Optional[dict[str, Any]]) -> bool:
-        """A send of Hermes' long-running heartbeat to a chat and topic whose preview is live."""
+        """A send of Hermes' long-running heartbeat to the very chat and topic of a preview whose draft is on
+        screen now (a frame went out within a draft's lifetime). No thread is the root chat, not any topic."""
         if not (metadata or {}).get("_interim_send"):
             return False
-        preview = self._preview_for_send(chat_id, thread_id)
-        return preview is not None and preview.live and statusline.sent_by_heartbeat()
+        preview = self._preview(chat_id, thread_id)
+        shown = (preview is not None and preview.live and preview.last_push > 0
+                 and time.monotonic() - preview.last_push < DRAFT_LIFETIME)
+        return shown and statusline.sent_by_heartbeat()
 
     def _on_status_event(self, preview: Preview, event: statusline.StatusEvent) -> None:
         """An event of the preview's turn, on the gateway loop (``status.bind``)."""
-        if not preview.live:
-            return
-        if isinstance(event, statusline.PlanWritten):
-            items = statusline.parse_plan(event.result)
-            if items is None or items == preview.plan:
+        try:
+            if not preview.live:
                 return
-            preview.plan = items
-        elif not preview.state.apply(event, time.monotonic()):
-            return
+            if isinstance(event, statusline.PlanWritten):
+                items = statusline.parse_plan(event.result)
+                if items is None or items == preview.plan:
+                    return
+                preview.plan = items
+            elif not preview.state.apply(event, time.monotonic()):
+                return
+            self._status_changed(preview)
+        except Exception:
+            statusline.note_failure()
+
+    def _status_changed(self, preview: Preview) -> None:
+        """The line, the headline or the plan changed: one frame shows it, unless another frame does first."""
+        preview.status_changed_at = time.monotonic()
         if not preview.status_frame_due:
             preview.status_frame_due = True
             self._spawn(preview, self._status_frame(preview))
 
     async def _status_frame(self, preview: Preview) -> None:
-        """One frame for the status changes so far, no sooner than ``STATUS_FRAME_GAP`` after the last frame."""
+        """The frame for the status changes so far, no sooner than ``STATUS_FRAME_GAP`` after the last frame, and
+        none when a frame built after the latest change (a stream frame, a refresh) already showed it."""
         try:
-            await asyncio.sleep(max(0.0, preview.last_push + STATUS_FRAME_GAP - time.monotonic()))
+            while (wait := preview.last_push + STATUS_FRAME_GAP - time.monotonic()) > 0:
+                await asyncio.sleep(wait)
         finally:
             preview.status_frame_due = False
-        await self._push_frame(preview)
+        if preview.last_push < preview.status_changed_at:
+            await self._push_frame(preview)
 
     def _register_handlers(self, app: Any) -> None:
         super()._register_handlers(app)

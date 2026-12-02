@@ -17,6 +17,7 @@ import pytest
 
 from checks.e2e.rig import C, PluginTelegramDriver, rig_fixtures, tool_call
 from tests.fakes.fake_llm_provider import ToolCall
+from tests.fakes.platforms._standin import wait_until
 
 pytestmark = [pytest.mark.e2e, pytest.mark.skipif(sys.platform == "win32", reason="POSIX gateway harness")]
 
@@ -62,6 +63,8 @@ def test_the_preview_follows_the_turn_with_the_agents_headline_and_plan_and_no_h
                         tool_call(rig, "stf1", "todo_list", {"todos": todos}),
                         tool_call(rig, "stf2", "telegram_status", {"text": "Готовлю итог\nпо отчёту"}),
                         ToolCall("terminal", {"command": "sleep 6"}),
+                        tool_call(rig, "stf3", "telegram_status", {"text": "Пишу итог"}),
+                        ToolCall("terminal", {"command": "sleep 2"}),
                         C.answer(aid, "summary done"))
     user = rig.fresh_user()
     since = len(rig.drv.standin.calls)
@@ -72,6 +75,7 @@ def test_the_preview_follows_the_turn_with_the_agents_headline_and_plan_and_no_h
     lines = _distinct([_line(f) for f in frames])
     assert lines[0] == "Думаю...", lines
     assert "Готовлю итог по отчёту · Выполняю" in lines, lines
+    assert "Пишу итог · Выполняю" in lines[lines.index("Готовлю итог по отчёту · Выполняю"):], lines
     assert any("- [ ] **Прочитать отчёт**\n- [ ] Написать итог" in _markdown(f) for f in frames), lines
     assert not any("sleep" in _markdown(f) for f in frames), "the command reached the preview"
     assert all(f.params.get("can_stop") is True for f in frames), "a frame without the Stop button"
@@ -91,3 +95,23 @@ def test_a_chat_without_a_preview_still_gets_the_heartbeat(rig):
     C.wait_reply(rig, inbound.chat_id, aid)
     messages = [_markdown(m) for m in _calls(rig, inbound.chat_id, since, *MESSAGES)]
     assert any("⏳" in m for m in messages), messages
+
+
+def test_an_approval_wait_shows_on_the_line(rig, tmp_path):
+    # S6 through Hermes' own on_human_input_* hooks, while the prompt is open. S5 is not staged here: at the pin a
+    # stream that fails before delivery is retried inside the same request, with no api_request_error (seen with a
+    # scripted 500: one pre_api_request, one post_api_request), and a 429 ends the turn.
+    token, aid = "st-approve", "A-st-approve"
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    rig.director.script(token, ToolCall("terminal", {"command": f"rm -rf {victim}"}), C.answer(aid, "cleaned"))
+    user = rig.drv.user_id
+    since = len(rig.drv.standin.calls)
+    inbound = rig.drv.dm(f"clean up [in:{token}]")
+    approve = C._button(rig, inbound.chat_id, r"once")
+    prompt = next(c for c in _calls(rig, user, since, "sendMessage") if c.params.get("reply_markup"))
+    wait_until(lambda: [f for f in _calls(rig, user, since, *FRAMES)
+                          if f.at > prompt.at and _line(f) == "Жду подтверждения"],
+               "the line waiting for the approval", timeout=C.TURN_TIMEOUT, on_timeout=rig.ctx)
+    rig.drv.click(inbound.chat_id, approve)
+    C.wait_reply(rig, inbound.chat_id, aid, "the turn completed after the approval")

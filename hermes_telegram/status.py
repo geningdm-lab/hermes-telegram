@@ -1,19 +1,25 @@
 """The live status of a turn's preview, from Hermes' own events (docs/design-status.md).
 
 Which turn an event belongs to: ``bind`` runs in ``on_processing_start`` of an admitted human event that opens a
-preview, and sets a fresh ``TurnToken`` in a ContextVar of this module. Hermes awaits that hook in the task that
+preview, and sets a fresh ``TurnToken``, which remembers that event's message id, in a ContextVar of this module. Hermes awaits that hook in the task that
 goes on to run the turn (hermes-agent@28ef6e4 gateway/platforms/base.py:4351) and copies that task's context into
 the agent's thread (gateway/run.py:3936), hook threads (hermes_cli/plugins_dispatch.py:388) and subagents
 (tools/delegate_tool_dispatch.py:188), so every event of the turn's work carries the token. An event without a
-token, or with one no longer registered, is dropped. Each Hermes home loads its own copy of this module
-(hermes_cli/plugins.py:835), so another profile's copy has its own variable and registry.
+token, or with one no longer registered, is dropped; so is one whose context runs an event with another message
+id. Hermes binds each turn's event in the session context (gateway/session.py:1483, and ``scoped_turn_actor`` for a
+queued follow-up), and calls no ``on_processing_start`` for a synthetic follow-up, which has no message id
+(gateway/run_turn_followup_ack.py:25) and would otherwise inherit the token. Each
+Hermes home loads its own copy of this module (hermes_cli/plugins.py:835), so another profile's copy has its own
+variable and registry.
 
 What happens: Hermes' ``tool_execution`` middleware (hermes_cli/middleware.py) wraps every tool call, so it sees
 the call start, end and, for ``todo_list``, return the plan. It cannot veto: a middleware that raises before
 ``next_call`` is skipped and the chain goes on (``_run_execution_chain``). ``pre_api_request``,
 ``post_api_request`` and ``api_request_error`` tell a model error from a retry; ``on_human_input_*`` an approval
-wait. Every callback here does a few reads and one ``call_soon_threadsafe``: no I/O, no lock, no logging. A
-failure is counted (``take_failures``) for the adapter to log on the loop.
+wait. The API and approval callbacks do a few reads and one ``call_soon_threadsafe``: no I/O, no lock, no
+logging; ``on_human_input_request`` runs on the thread that is about to hand the prompt to the gateway. The
+middleware also names the tool (``label``), on the tool's own thread before it runs: the first lookup per process
+reads Hermes' locale catalog, which Hermes caches. A failure is counted (``take_failures``) for the adapter to log.
 
 This module imports nothing heavier than the standard library at import time: the plugin registers in every
 process that discovers plugins, the CLI included.
@@ -56,7 +62,9 @@ OWN_LABELS: dict[str, str] = {
     "telegram_message": "Меняю сообщение",
 }
 TODO_TOOLS = frozenset({"todo_list", "todo"})  # tools/todo_tool.py TODO_TOOL_NAMES
-NOT_RUNNING = TODO_TOOLS | {"telegram_status"}  # they change the plan and the headline, not the live state
+# Not shown as running: the plan and the headline change instead; and Hermes' tool-search wrapper, which runs the
+# middleware again for each call it carries when it is kept (a connector batch, agent/tool_executor.py:419).
+NOT_RUNNING = TODO_TOOLS | {"telegram_status", "tool_call"}
 PLAN_STATUSES = frozenset({"pending", "in_progress", "completed", "cancelled"})
 PLAIN_MARKERS = {"completed": "[x]", "in_progress": "[>]", "pending": "[ ]", "cancelled": "[~]"}  # Hermes' own
 
@@ -64,9 +72,18 @@ HEARTBEAT_SENDER = ("gateway.run_turn", "_run_agent_notify_long_running")
 
 
 class TurnToken:
-    """The identity of one admitted human turn; compared by identity only."""
+    """The identity of one admitted human turn, with its event's message id; compared by identity only."""
 
-    __slots__ = ("__weakref__",)
+    __slots__ = ("__weakref__", "message_id")
+
+    def __init__(self, message_id: str) -> None:
+        self.message_id = message_id
+
+
+def event_message_id(event: object) -> str:
+    """The id a turn's event goes by: its own, else its source's (what ``PreviewMixin`` keys a preview by)."""
+    source = getattr(event, "source", None)
+    return str(getattr(event, "message_id", None) or getattr(source, "message_id", None) or "")
 
 
 # --- events, built on Hermes' threads and applied on the gateway loop -----------------------------------------
@@ -75,7 +92,7 @@ class TurnToken:
 @dataclass(frozen=True)
 class CallStarted:
     entry: object  # one per middleware invocation: the call's own end removes exactly it
-    tool: str
+    label: str  # what the tool does, in Russian
     subagent: bool
 
 
@@ -135,12 +152,25 @@ _TARGETS: dict[TurnToken, _Target] = {}
 _failures = [0]
 
 
-def bind(sink: Sink) -> TurnToken:
-    """Start a turn in the current context: its work's events go to ``sink`` on the running loop."""
-    token = TurnToken()
+def bind(sink: Sink, event: object) -> TurnToken:
+    """Start the turn of ``event`` in the current context: its work's events go to ``sink`` on the running loop."""
+    token = TurnToken(event_message_id(event))
     _TARGETS[token] = _Target(sink, asyncio.get_running_loop())
     _TURN.set(token)
     return token
+
+
+def current() -> Optional[TurnToken]:
+    """The turn the current context's work belongs to, if it is still registered."""
+    token = _TURN.get()
+    if token is None or token not in _TARGETS:
+        return None
+    from gateway.session_context import _SESSION_TURN_EVENT
+
+    # The event the gateway runs in this context, None outside a gateway turn. Its own id only: a synthetic
+    # follow-up has none, though its source may carry the turn's.
+    running = _SESSION_TURN_EVENT.get()
+    return token if running is None or str(getattr(running, "message_id", None) or "") == token.message_id else None
 
 
 def unbind() -> None:
@@ -155,17 +185,20 @@ def release(token: Optional[TurnToken]) -> None:
         _TARGETS.pop(token, None)
 
 
+def note_failure() -> None:
+    """A status event that failed where it was taken: shown nowhere, counted."""
+    _failures[0] += 1
+
+
 def take_failures() -> int:
-    """Callbacks that failed since the last call, for the loop to log."""
+    """Status events that failed since the last call, for the adapter to log; not attributed to a turn."""
     count, _failures[0] = _failures[0], 0
     return count
 
 
 def _deliver(event: StatusEvent) -> None:
-    token = _TURN.get()
-    if token is None:
-        return
-    target = _TARGETS.get(token)
+    token = current()
+    target = _TARGETS.get(token) if token is not None else None
     if target is not None:
         target.loop.call_soon_threadsafe(target.sink, event)
 
@@ -194,8 +227,8 @@ def tool_execution(*, tool_name: str = "", args: Any = None, next_call: Callable
     entry = object()
     started = False
     try:
-        if _TURN.get() is not None and tool_name not in NOT_RUNNING:
-            _deliver(CallStarted(entry, str(tool_name), _in_subagent()))
+        if tool_name not in NOT_RUNNING and current() is not None:
+            _deliver(CallStarted(entry, label(str(tool_name)), _in_subagent()))
             started = True
     except Exception:
         _failures[0] += 1
@@ -214,7 +247,7 @@ def tool_execution(*, tool_name: str = "", args: Any = None, next_call: Callable
 def _plan_written(args: Any, result: Any) -> Optional[PlanWritten]:
     # A write is ``todos`` given as a list; omitted or null reads (tools/todo_tool.py todo_tool).
     wrote = isinstance(args, dict) and isinstance(args.get("todos"), list)
-    if not wrote or not isinstance(result, str) or _TURN.get() is None or _in_subagent():
+    if not wrote or not isinstance(result, str) or current() is None or _in_subagent():
         return None
     return PlanWritten(result)
 
@@ -253,12 +286,14 @@ def register(ctx: Any) -> None:
 
 
 def label(tool: str) -> str:
-    """What ``tool`` does, in Russian: Hermes' own verb when it has one, else this plugin's table."""
+    """What ``tool`` does, in Russian (owner decision 4): Hermes' own Russian verb when its catalog has one, else
+    this plugin's table. ``t`` falls back to English, then to the key (agent/i18n.py:254), so a verb equal to
+    either is no Russian one."""
     from agent.i18n import t
 
     key = f"display.verb.{tool}"
     verb = t(key, lang="ru")
-    if verb and verb != key:
+    if verb and verb != key and verb != t(key, lang="en"):
         return verb
     return OWN_LABELS.get(tool, UNKNOWN_TOOL)
 
@@ -281,7 +316,7 @@ def elapsed(seconds: float) -> str:
 
 @dataclass
 class _Call:
-    tool: str
+    label: str
     subagent: bool
 
 
@@ -302,8 +337,8 @@ class LiveState:
     def apply(self, event: StatusEvent, now: float) -> bool:
         """Take ``event``; True when the shown text changed."""
         match event:
-            case CallStarted(entry, tool, subagent):
-                self.calls[entry] = _Call(tool, subagent)
+            case CallStarted(entry, name, subagent):
+                self.calls[entry] = _Call(name, subagent)
             case CallEnded(entry):
                 self.calls.pop(entry, None)
             case ModelFailed():
@@ -333,7 +368,7 @@ class LiveState:
             return self.model
         if self.calls:
             latest = next(reversed(self.calls.values()))
-            text = (SUBAGENT if latest.subagent else "") + label(latest.tool)
+            text = (SUBAGENT if latest.subagent else "") + latest.label
             others = len(self.calls) - 1
             return f"{text} и ещё {others}" if others else text
         return DEFAULT_LINE
