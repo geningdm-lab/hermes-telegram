@@ -33,6 +33,7 @@ async def _fake_telegram(received: list[tuple[str, bytes]]) -> tuple[web.AppRunn
             "sendDocument": {**base, "document": {"file_id": "f", "file_unique_id": "u", "file_name": "sample.zip"}},
             "sendMessage": {**base, "text": "Pick", "reply_markup": {"inline_keyboard": [[{"text": "Rome",
                                                                                            "callback_data": "rome"}]]}},
+            "sendRichMessageDraft": True,
         }[method]
         return web.json_response({"ok": True, "result": result})
 
@@ -60,9 +61,14 @@ async def test_the_proxy_passes_calls_through_unchanged_and_records_them_without
                 [[InlineKeyboardButton("Rome", callback_data="rome")]]))
             await bot.get_updates(timeout=0)
             await bot.get_updates(timeout=0)
+        # Row S14's probe: the kit's own call as the bot, through the same upstream, recorded like the bot's.
+        probe = await recorder.probe("sendRichMessageDraft", {"chat_id": 42, "draft_id": 5,
+                                                              "rich_message": {"markdown": "<tg-thinking>a</tg-thinking>"}})
     finally:
         await recorder.stop()
         await upstream.cleanup()
+    assert probe.ok and recorder.calls[-1] is probe
+    assert any(method == "sendRichMessageDraft" for method, _ in received)
 
     assert sent.document.file_name == "sample.zip"  # Telegram's answer reached the bot
     upload = next(body for method, body in received if method == "sendDocument")
@@ -139,9 +145,12 @@ def test_the_report_names_each_failed_check_and_the_owners_no() -> None:
 
     ok = rows.Result("2", "A table", checks=[("cells equal", True, "")], observed=[("looks right?", True)])
     bad = Result("11", "A choice", checks=[("one incoming choice", False, "['a', 'b']")], observed=[("notice?", False)])
-    report = _report([ok, bad], 0.0, argparse.Namespace(bot="vtadevbot", provider="anthropic", model="m"), "rec.jsonl")
+    probe = Result("S14", "A probe", findings=["S14 probe with a <br>: one line"])  # a finding, not a verdict
+    report = _report([ok, bad, probe], 0.0, argparse.Namespace(bot="vtadevbot", provider="anthropic", model="m"),
+                     "rec.jsonl")
     assert "| 2 | A table | pass |" in report and "| 11 | A choice | FAIL |" in report
     assert "- FAIL: one incoming choice (['a', 'b'])" in report and "- owner NO: notice?" in report
+    assert "| S14 | A probe | pass |" in report and "- finding: S14 probe with a <br>: one line" in report
 
 
 def test_the_long_sample_of_row_1_is_longer_than_one_message() -> None:
@@ -322,21 +331,24 @@ async def test_without_an_agent_log_the_row_does_not_certify_that_no_turn_saw_it
         ("no agent turn saw it", False, "the acceptance home has no agent log to look in")]
 
 
-async def test_the_status_rows_pass_a_dry_run_on_a_synthetic_record(monkeypatch) -> None:
+async def test_the_status_rows_pass_a_dry_run_on_a_synthetic_record(monkeypatch, tmp_path: Path) -> None:
     # Rows 6, S4, S6, S9, S13 and S14 (docs/design-status.md, slice 2) offline, before an owner spends a live
-    # session on them. The record is what the plugin sends in its checks (frames with the line in <tg-thinking>,
-    # the plan as a task list under it); Telegram's updates are synthetic. Bugs: a row reading the line or the
-    # plan in another shape than the plugin sends; a row waiting for an update it never gets.
+    # session on them. The frames are the plugin's own rendering (status.plan_markdown, the line in
+    # <tg-thinking>), the approval card carries Hermes' ea:<choice>:<id> buttons, and Telegram's updates are
+    # synthetic. Bugs: a row reading the line or the plan in another shape than the plugin sends; a row waiting
+    # for an update it never gets; a row passing a final that carries the plan.
     import asyncio
+    import shutil
     import time
 
     from acceptance.recorder import Call, Recorder, Update
+    from hermes_telegram import status
 
     owner = 42
     real_sleep = asyncio.sleep
-    monkeypatch.setattr(asyncio, "sleep", lambda s: real_sleep(min(s, 0.05)))
-    rec = Recorder(Path("unused"), "x")
-    monkeypatch.setattr(rec, "_write", lambda entry: None)
+    monkeypatch.setattr(asyncio, "sleep", lambda s: real_sleep(min(s, 0.02)))
+    monkeypatch.setattr(rows, "S6_TARGET", tmp_path / "row-s6-target")
+    monkeypatch.setattr(rows, "agent_log", lambda owner_id, since: [])
     ids = iter(range(1, 1000))
     starts: list[dict] = []
 
@@ -344,68 +356,106 @@ async def test_the_status_rows_pass_a_dry_run_on_a_synthetic_record(monkeypatch)
         def start(self, **kwargs) -> None:
             starts.append(kwargs)
 
-    def frame(line: str, plan: str = "", offset: float = 0.0) -> None:
-        md = f"<tg-thinking>{line}</tg-thinking>" + (f"\n\n{plan}" if plan else "")
-        rec.calls.append(Call(time.time() + offset, "sendRichMessageDraft",
-                              {"chat_id": owner, "rich_message": {"markdown": md}, "can_stop": True}, True))
+    def world(final_s9: str = "S9 done") -> tuple[Recorder, dict]:
+        rec = Recorder(Path("unused"), "x")
+        monkeypatch.setattr(rec, "_write", lambda entry: None)
+        clock = [time.time()]
 
-    def message(text: str, offset: float = 0.0, **extra) -> None:
-        at = time.time() + offset
-        rec.calls.append(Call(at, "sendMessage", {"chat_id": owner, "text": text}, True,
-                              result={"message_id": next(ids), "text": text, **extra}, done=at))
+        def tick() -> float:  # the record's clock: a frame every 10 s, as the plugin refreshes
+            clock[0] += 10
+            return clock[0]
 
-    def update(kind: str, body: dict) -> None:
-        rec.updates.append(Update(time.time(), {"update_id": next(ids), kind: body}))
+        def frame(text: str, plan=(), body: str = "") -> None:
+            md = (f"<tg-thinking>{text}</tg-thinking>" + (f"\n\n{status.plan_markdown(plan)}" if plan else "")
+                  + (f"\n\n{body}" if body else ""))
+            rec.calls.append(Call(tick(), "sendRichMessageDraft",
+                                  {"chat_id": owner, "draft_id": 7, "rich_message": {"markdown": md}, "can_stop": True},
+                                  True))
 
-    def sent(code: str) -> None:
-        update("message", {"message_id": next(ids), "from": {"id": owner}, "chat": {"id": owner}, "text": code})
+        def message(text: str, **extra) -> dict:
+            at = tick()
+            result = {"message_id": next(ids), "text": text, **extra}
+            rec.calls.append(Call(at, "sendMessage", {"chat_id": owner, "text": text}, True, result=result, done=at))
+            return result
 
-    first = "- [x] Найти письмо\n- [ ] **Проверить адрес**\n- [ ] Показать точку"
-    then = "- [x] Проверить адрес\n- [ ] **Показать точку**\n- [ ] ~~Ответить владельцу~~"
-    owner_does = {
-        "send the bot:  r6": lambda: (sent("r6"), frame("Думаю...", offset=0.01), frame("Выполняю", offset=0.02),
-                                      frame("Выполняю · 12 с", offset=0.03),
-                                      frame("Читаю образцы · Выполняю", offset=0.04), message("R6 done", 0.05)),
-        "send the bot:  s4": lambda: (sent("s4"), frame("Выполняю · 35 с", offset=0.01), message("S4 done", 0.02)),
-        "send the bot:  s6": lambda: (sent("s6"), message("Hermes wants to run a command", 0.01,
-                                                          reply_markup={"inline_keyboard": []}),
-                                      frame("Жду подтверждения", offset=0.02)),
-        "tap the button that allows": lambda: (update("callback_query", {"id": "cb", "from": {"id": owner}}),
-                                               frame("Выполняю", offset=2.5), message("S6 done", 2.6)),
-        "send the bot:  s9": lambda: (sent("s9"), frame("Думаю...", first, 0.01), frame("Выполняю", then, 0.02),
-                                      message("S9 done", 0.03)),
-        "send the bot:  s13": lambda: (sent("s13"), frame("Выполняю", first, 0.01)),
-        "tap Stop on the preview": lambda: (update("stopped_message_generation", {"chat": {"id": owner}}),
-                                            message("Stopped.", 0.01)),
-    }
+        def update(kind: str, body: dict) -> None:  # on the record's clock too, so rows' windows hold
+            rec.updates.append(Update(tick(), {"update_id": next(ids), kind: body}))
 
-    def say(text: str) -> None:
-        if ">>> On iOS" in text:
-            act = next(a for key, a in owner_does.items() if key in text)
-            asyncio.get_running_loop().call_later(0.1, act)
+        def sent(code: str) -> None:
+            update("message", {"message_id": next(ids), "from": {"id": owner}, "chat": {"id": owner}, "text": code})
+
+        def items(plan: list[dict]) -> tuple:
+            return tuple(status.PlanItem(i["content"], i["status"]) for i in plan)
+
+        first = items(rows._PLAN_FIRST)
+        then = items([rows._PLAN_FIRST[0], *rows._PLAN_THEN])
+        card: dict = {}
+
+        def approval() -> None:
+            card.update(message("Hermes wants to run a command", reply_markup={"inline_keyboard": [[
+                {"text": "Once", "callback_data": "ea:once:1"}, {"text": "Deny", "callback_data": "ea:deny:1"}]]}))
+            frame("Жду подтверждения", first[:2])
+
+        def tapped() -> None:
+            update("callback_query", {"id": "cb", "from": {"id": owner}, "data": "ea:once:1",
+                                      "message": {"message_id": card["message_id"]}})
+            shutil.rmtree(rows.S6_TARGET)  # the approved command ran
+            frame("Выполняю", first[:2]), frame("Выполняю · 10 с", first[:2]), message("S6 done")
+
+        acts = {
+            "send the bot:  r6": lambda: (sent("r6"), frame("Думаю..."), frame("Выполняю"), frame("Выполняю · 10 с"),
+                                          frame("Выполняю · 20 с"), frame("Читаю образцы · Выполняю"),
+                                          frame("Читаю образцы · Выполняю · 10 с"), message("R6 done")),
+            "send the bot:  s4": lambda: (sent("s4"), frame("Выполняю"), frame("Выполняю · 20 с"),
+                                          frame("Выполняю · 30 с"), message("S4 done")),
+            "send the bot:  s6": lambda: (sent("s6"), approval()),
+            "tap the button that allows": tapped,
+            "send the bot:  s9\n": lambda: (sent("s9"), frame("Думаю...", first), frame("Выполняю", first),
+                                            frame("Выполняю", then), message(final_s9)),
+            "send the bot:  s9b": lambda: (sent("s9b"), frame("Выполняю"), message("S9b done")),
+            "send the bot:  s13": lambda: (sent("s13"), frame("Думаю...", first[:2], "one\ntwo")),
+            "tap Stop on the preview": lambda: (update("stopped_message_generation", {"chat": {"id": owner}, "draft_id": 7}),
+                                                message("⚡ Stopped."), message("one\ntwo\nthree")),
+        }
+        return rec, acts
+
+    def say_for(acts: dict):
+        def say(text: str) -> None:
+            if ">>> On iOS" in text:
+                act = next(a for key, a in acts.items() if key in text + "\n")
+                asyncio.get_running_loop().call_later(0.05, act)
+        return say
 
     async def nothing(_: str) -> None:
         return None
 
-    answers: list[str] = []
+    probing: list[str] = []
 
-    async def ask(question: str) -> bool:
-        answers.append(question)
-        return "<br>" not in question  # one probe shows two lines, the other does not: both are findings
+    async def ask(question: str) -> bool:  # both probes are seen; the one with <br> shows one line
+        if "do you see" in question:
+            probing.append(question)
+            return True
+        return not (probing and "<br>" in probing[-1])
 
     async def probe(method: str, params: dict) -> Call:
         return Call(time.time(), method, params, True, result=True)
-    monkeypatch.setattr(rec, "probe", probe)
 
-    run = rows.Run(rec=rec, owner_id=owner, files={}, gateway=Gateway(), ask=ask, pause=nothing, say=say)
-    results = []
-    for key in ("6", "S4", "S6", "S9", "S13", "S14"):
-        title, fn = rows.ROWS[key]
-        run.result = rows.Result(key, title)
-        await fn(run)
-        results.append(run.result)
+    async def run_rows(rec: Recorder, acts: dict, keys: tuple[str, ...]) -> list:
+        monkeypatch.setattr(rec, "probe", probe)
+        run = rows.Run(rec=rec, owner_id=owner, files={}, gateway=Gateway(), ask=ask, pause=nothing, say=say_for(acts))
+        results = []
+        for key in keys:
+            title, fn = rows.ROWS[key]
+            run.result = rows.Result(key, title)
+            await fn(run)
+            results.append(run.result)
+        return results
+
+    results = await run_rows(*world(), ("6", "S4", "S6", "S9", "S13", "S14"))
     failed = [(r.row, what, detail) for r in results for what, ok, detail in r.checks if not ok]
-    assert failed == []
+    assert failed == [], "\n".join(map(str, failed))
     assert starts == [{"notify_interval": 15}, {}]  # S4 restarts with the short heartbeat, then as before
-    probes = next(detail for r in results for what, _, detail in r.checks if what == "the probes were looked at")
-    assert probes == "a line break: two lines; a <br>: one line"
+    assert results[-1].findings == ["S14 probe with a line break: two lines", "S14 probe with a <br>: one line"]
+
+    leaked = await run_rows(*world(final_s9="S9 done\n\nПоказать точку"), ("S9",))
+    assert [what for what, ok, _ in leaked[0].checks if not ok] == ["S13: one answer, and no message carries the plan"]

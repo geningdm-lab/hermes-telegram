@@ -130,8 +130,6 @@ class Gateway:
                     env[key] = BROKEN_KEY
         if notify_interval is not None:
             env["HERMES_AGENT_NOTIFY_INTERVAL"] = str(notify_interval)  # gateway/run_turn.py:1978
-        else:
-            env.pop("HERMES_AGENT_NOTIFY_INTERVAL", None)
         return env
 
     def start(self, *, broken: bool = False, notify_interval: Optional[int] = None, timeout: float = 90.0) -> None:

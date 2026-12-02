@@ -28,7 +28,7 @@ from hermes_telegram.widgets import check_widget
 from . import samples as S
 from .evidence import (agent_log, deleted, frames, incoming, messages, of_type, shown, table_cells, timeline,
                        uploads)
-from .home import HOME, Gateway
+from .home import HOME, STATE, Gateway
 from .recorder import Call, Recorder, Update
 
 Steps = Union[str, Callable[[dict[str, Path]], str]]
@@ -40,6 +40,7 @@ class Result:
     title: str
     checks: list[tuple[str, bool, str]] = field(default_factory=list)
     observed: list[tuple[str, bool]] = field(default_factory=list)
+    findings: list[str] = field(default_factory=list)  # what a row found out, neither a pass nor a fail
     error: str = ""
 
     @property
@@ -66,6 +67,10 @@ class Run:
     def check(self, what: str, ok: Any, detail: Any = "") -> bool:
         self.result.checks.append((what, bool(ok), str(detail)[:300]))
         return bool(ok)
+
+    def note(self, finding: str) -> None:
+        """A finding for the report: what the run learned, not a verdict."""
+        self.result.findings.append(finding)
 
     async def observe(self, question: str) -> bool:
         ok = await self.ask(question)
@@ -351,43 +356,71 @@ def line(frame_text: str) -> str:
     return found.group(1) if found else frame_text.split("\n", 1)[0]
 
 
+# The elapsed time a line ends with (hermes_telegram/status.py ``elapsed``): 12 с, 1 мин, 1 мин 5 с, 2 ч, 2 ч 3 мин.
+_ELAPSED = re.compile(r" · (?:(\d+) ч(?: (\d+) мин)?|(\d+) мин(?: (\d+) с)?|(\d+) с)$")
+
+
 def _seconds(text: str) -> Optional[int]:
-    """The elapsed time a status line ends with (``· 12 с``, ``· 1 мин 5 с``), in seconds."""
-    found = re.search(r"· (?:(\d+) мин)? ?(?:(\d+) с)?$", text)
-    if not found or not any(found.groups()):
+    found = _ELAPSED.search(text)
+    if not found:
         return None
-    return int(found.group(1) or 0) * 60 + int(found.group(2) or 0)
+    hours, hour_minutes, minutes, minute_seconds, seconds = found.groups()
+    if hours:
+        return int(hours) * 3600 + int(hour_minutes or 0) * 60
+    if minutes:
+        return int(minutes) * 60 + int(minute_seconds or 0)
+    return int(seconds)
+
+
+def state(text: str) -> str:
+    """A status line without the elapsed time it may end with."""
+    return _ELAPSED.sub("", text)
+
+
+def _ticking(timed: list[tuple[float, int]]) -> bool:
+    """At least two frames of one held state whose elapsed time grows with the clock (within 3 s)."""
+    return any(b_secs > a_secs and abs((b_secs - a_secs) - (b_at - a_at)) <= 3
+               for (a_at, a_secs), (b_at, b_secs) in zip(timed, timed[1:]))
+
+
+async def _after_final(run: Run, since: float, marker: str) -> tuple[list[tuple[Call, dict[str, Any]]], float]:
+    """The bot's messages once the one with ``marker`` arrived and a refresh cycle (12 s) passed without a call,
+    and when that final was done."""
+    sent = await run.reply(since, marker, quiet=12)
+    final = next((c for c, m in sent if marker in shown(m)), None)
+    return sent, final.done if final else time.time()
 
 
 @row("6", "The preview's line follows the work by itself, with the agent's headline", r6=(
     "1. Run `sleep 14` in the terminal.\n2. Call telegram_status with text \"Читаю образцы\".\n"
-    "3. Run `sleep 8` in the terminal.\n4. Reply `R6 done`."))
+    "3. Run `sleep 14` in the terminal.\n4. Reply `R6 done`."))
 async def row_6(run: Run) -> None:
     # docs/design-status.md amends row 6: S1, S3 and S8 here, row 8 with them.
     await run.pause("Row 6: start a screen recording of the chat on iOS, then press Enter.")
     asked = await run.send("r6")
-    sent = await run.reply(asked.at, "R6 done")
+    sent, final_done = await _after_final(run, asked.at, "R6 done")
     shown_frames = frames(run.rec.sent(asked.at))
     lines = [line(f.text) for f in shown_frames]
-    run.check("the preview opens with Думаю...", lines[:1] == ["Думаю..."], lines[:3])
-    running = next((i for i, t in enumerate(lines) if t.startswith("Выполняю")), None)
+    states = [state(t) for t in lines]
+    run.check("the preview opens with Думаю...", states[:1] == ["Думаю..."], lines[:3])
+    running = next((i for i, t in enumerate(states) if t == "Выполняю"), None)
     run.check("S1: the line names the running terminal by itself, before the agent sets any status",
-              running is not None and all(t.startswith("Думаю...") for t in lines[:running]), lines[:8])
-    timed = [_seconds(t) for t in lines if t.startswith("Выполняю ·")]
-    run.check("S3: from 10 s on the line shows how long the terminal has run", any(t and t >= 10 for t in timed),
-              timed)
-    headline = next((i for i, t in enumerate(lines) if t.startswith("Читаю образцы · ")), None)
-    run.check("S8: the agent's status is a headline beside the live state, after the first sleep",
-              headline is not None and running is not None and headline > running,
-              lines[headline] if headline is not None else lines[-3:])
+              running is not None and all(t == "Думаю..." for t in states[:running]), lines[:8])
+    timed = [(f.at, _seconds(t)) for f, t, st in zip(shown_frames, lines, states) if st == "Выполняю" and _seconds(t)]
+    run.check("S3: from 10 s on, the line shows how long the terminal has run, and the time grows with the clock",
+              any(secs >= 10 for _, secs in timed) and _ticking(timed), [secs for _, secs in timed])
+    headed = next((i for i, t in enumerate(states) if t == "Читаю образцы · Выполняю"), None)
+    run.check("S8: the agent's status is a headline beside the live state, during the second terminal run",
+              headed is not None and running is not None and headed > running, lines[-4:])
+    run.check("S8: the headline stays until the turn ends", headed is not None
+              and all(t.startswith("Читаю образцы · ") for t in states[headed:]), states[headed or 0:][-4:])
     run.check("S1: no frame shows the command", not any("sleep" in f.text for f in shown_frames))
     run.check("every frame has the Stop button", shown_frames and all(f.can_stop for f in shown_frames),
               sum(not f.can_stop for f in shown_frames))
     run.check("row 8: one answer message and nothing else from the bot",
               len(sent) == 1 and "R6 done" in shown(sent[0][1]), [shown(m) for _, m in sent])
-    final_done = sent[-1][0].done if sent else time.time()
-    late = [f for f in shown_frames if f.at > final_done + 3]
-    run.check("row 8: no frame after the final answer", not late, len(late))
+    late = [f for f in shown_frames if f.at > final_done]
+    run.check("row 8: no frame after the final answer, a refresh cycle later", not late, len(late))
     await run.compare(asked.at, "Rows 6 and 8: does the recording show Думаю..., then Выполняю with a time from 10 s "
                                 "on, then «Читаю образцы · Выполняю», and after the answer no preview left? Stop the "
                                 "recording and keep it.")
@@ -460,7 +493,8 @@ async def row_10(run: Run) -> None:
 
 # --- the preview's live status and plan (docs/design-status.md, slice 2) -------------------------------------
 
-_HEARTBEAT = ("⏳", "Работаю —", "Working —")  # gateway.progress.working_heartbeat, in Russian and English
+# Hermes' heartbeat as gateway.progress.working_heartbeat renders it, in Russian and English (locales/*.yaml).
+_HEARTBEAT = re.compile(r"^⏳ (?:Работаю|Working) — \d+ (?:мин|min)")
 
 
 @row("S4", "Hermes' still-working message stays out while the preview shows the time",
@@ -470,12 +504,14 @@ async def row_s4(run: Run) -> None:
     await asyncio.to_thread(run.gateway.start, notify_interval=15)
     try:
         asked = await run.send("s4")
-        sent = await run.reply(asked.at, "S4 done", timeout=180)
-        beats = [shown(m) for _, m in sent if any(mark in shown(m) for mark in _HEARTBEAT)]
+        sent, _ = await _after_final(run, asked.at, "S4 done")
+        beats = [shown(m) for _, m in sent if _HEARTBEAT.match(shown(m))]
         run.check("S4: no still-working message in the chat during the 50 s turn", not beats, beats)
-        timed = [_seconds(line(f.text)) for f in frames(run.rec.sent(asked.at))]
-        run.check("S3: the line's time kept moving past 30 s", any(t and t >= 30 for t in timed),
-                  [t for t in timed if t][-5:])
+        shown_frames = frames(run.rec.sent(asked.at))
+        timed = [(f.at, _seconds(line(f.text))) for f in shown_frames
+                 if state(line(f.text)) == "Выполняю" and _seconds(line(f.text))]
+        run.check("S3: the line's time kept moving with the clock past 30 s",
+                  any(secs >= 30 for _, secs in timed) and _ticking(timed), [secs for _, secs in timed][-5:])
         run.check("the answer arrived", any("S4 done" in shown(m) for _, m in sent))
         await run.compare(asked.at, "Row S4: while the preview showed the time, did no «⏳ Работаю» message appear?")
     finally:
@@ -483,80 +519,141 @@ async def row_s4(run: Run) -> None:
         await asyncio.to_thread(run.gateway.start)
 
 
-@row("S6", "The line says the turn waits for an approval",
-     s6="1. Run `rm -rf /tmp/hermes-acceptance-row-s6` in the terminal.\n2. Reply `S6 done`.")
-async def row_s6(run: Run) -> None:
-    asked = await run.send("s6")
-    await run.rec.wait_for(lambda: next((m for _, m in messages(run.rec.sent(asked.at)) if m.get("reply_markup")),
-                                        None), timeout=120, what="the approval prompt")
-    prompt = next(c for c, m in messages(run.rec.sent(asked.at)) if m.get("reply_markup"))
-    waiting = await run.rec.wait_for(
-        lambda: next((f for f in frames(run.rec.sent(prompt.at)) if line(f.text) == "Жду подтверждения"), None),
-        timeout=30, what="the preview reading Жду подтверждения under the prompt")
-    tap = await run.expect("callback_query", "look at the preview under the approval prompt, then tap the button "
-                                             "that allows the command once.", asked.at)
-    sent = await run.reply(asked.at, "S6 done", quiet=5)
-    after = [line(f.text) for f in frames(run.rec.sent(tap.at + 2))]
-    run.check("S6: the preview under the prompt read Жду подтверждения", waiting is not None)
-    run.check("S6: it stopped saying so once the approval was settled", "Жду подтверждения" not in after, after)
-    run.check("the work went on after the tap", any("S6 done" in shown(m) for _, m in sent))
-    await run.compare(asked.at, "Row S6: did the preview under the approval prompt read «Жду подтверждения» until "
-                                "you tapped?")
-
-
+S6_TARGET = STATE / "row-s6-target"  # made by the row, so the approved deletion touches nothing else
 _PLAN_FIRST = [{"id": "1", "content": "Найти письмо", "status": "completed"},
                {"id": "2", "content": "Проверить адрес", "status": "in_progress"},
                {"id": "3", "content": "Показать точку", "status": "pending"},
                {"id": "4", "content": "Ответить владельцу", "status": "pending"}]
-_PLAN_THEN = [{"id": "2", "status": "completed"}, {"id": "3", "status": "in_progress"},
-              {"id": "4", "status": "cancelled"}]
+_PLAN_THEN = [{"id": "2", "content": "Проверить адрес", "status": "completed"},
+              {"id": "3", "content": "Показать точку", "status": "in_progress"},
+              {"id": "4", "content": "Ответить владельцу", "status": "cancelled"}]
+_PLAN_TEXTS = [i["content"] for i in _PLAN_FIRST]
+# The windows (owner decision 6), as a rich task list and, where the plugin sends a plain draft, with Hermes'
+# markers (hermes_telegram/status.py ``plan_markdown``, ``plan_plain``).
+_WINDOW_FIRST = ("- [x] Найти письмо\n- [ ] **Проверить адрес**\n- [ ] Показать точку",
+                 "[x] Найти письмо\n[>] Проверить адрес\n[ ] Показать точку")
+_WINDOW_THEN = ("- [x] Проверить адрес\n- [ ] **Показать точку**\n- [ ] ~~Ответить владельцу~~",
+                "[x] Проверить адрес\n[>] Показать точку\n[~] Ответить владельцу")
+
+
+def _items(text: str) -> int:
+    return len(re.findall(r"^(?:- )?\[[ x>~]\] ", text, re.MULTILINE))
+
+
+def _approval_card(calls: list[Call]) -> Optional[tuple[Call, dict[str, Any]]]:
+    """The exec approval card and its allow-once button (hermes_telegram/harvested/adapter_prompts.py:138)."""
+    for call, message in messages(calls):
+        buttons = [b for row_ in (message.get("reply_markup") or {}).get("inline_keyboard") or () for b in row_]
+        if any(str(b.get("callback_data", "")).startswith("ea:once:") for b in buttons):
+            return call, message
+    return None
+
+
+@row("S6", "The line says the turn waits for an approval", s6=(
+    f"1. Call todo_list with todos {json.dumps(_PLAN_FIRST[:2], ensure_ascii=False)}.\n"
+    f"2. Run `rm -rf {S6_TARGET}` in the terminal.\n3. Run `sleep 12` in the terminal.\n"
+    "4. Call todo_list with todos [].\n5. Reply `S6 done`."))
+async def row_s6(run: Run) -> None:
+    import shutil
+
+    shutil.rmtree(S6_TARGET, ignore_errors=True)
+    S6_TARGET.mkdir(parents=True)
+    (S6_TARGET / "made-by-the-acceptance-kit").write_text("row S6\n")
+    asked = await run.send("s6")
+    try:
+        card_call, card = await run.rec.wait_for(lambda: _approval_card(run.rec.sent(asked.at)), timeout=120,
+                                                 what="the approval card with an allow-once button")
+        waiting = await run.rec.wait_for(
+            lambda: next((f for f in frames(run.rec.sent(card_call.at)) if state(line(f.text)) == "Жду подтверждения"),
+                         None), timeout=30, what="the preview reading Жду подтверждения under the card")
+        tap = await run.expect("callback_query", "look at the preview under the approval prompt, then tap the button "
+                                                 "that allows the command once.", asked.at,
+                               match=lambda u: str(u.body.get("data", "")).startswith("ea:once:")
+                               and (u.body.get("message") or {}).get("message_id") == card["message_id"])
+    except BaseException:
+        # Hermes waits for the decision; the next row must not start in its turn.
+        run.say("    Row S6 did not see what it waits for: settle the approval before the next row.")
+        await run.expect("callback_query", "tap Deny on the approval prompt.", asked.at,
+                         match=lambda u: str(u.body.get("data", "")).startswith("ea:deny:"), timeout=300)
+        raise
+    sent, _ = await _after_final(run, asked.at, "S6 done")
+    after = [state(line(f.text)) for f in frames(run.rec.sent(tap.at + 2))]
+    run.check("S6: the preview under the card read Жду подтверждения", waiting is not None)
+    run.check("S13: that preview kept the plan", "Проверить адрес" in waiting.text)
+    run.check("S6: after the tap the line moved on, and never said so again",
+              after and "Жду подтверждения" not in after, after)
+    run.check("the approved command ran", not S6_TARGET.exists())
+    run.check("the work went on after the tap", any("S6 done" in shown(m) for _, m in sent))
+    await run.compare(asked.at, "Row S6: did the preview under the approval prompt read «Жду подтверждения» until "
+                                "you tapped?")
 
 
 @row("S9", "The agent's plan shows as three items under the line", s9=(
     f"1. Call todo_list with todos {json.dumps(_PLAN_FIRST, ensure_ascii=False)}.\n"
     "2. Run `sleep 12` in the terminal.\n"
     f"3. Call todo_list with merge true and todos {json.dumps(_PLAN_THEN, ensure_ascii=False)}.\n"
-    "4. Run `sleep 12` in the terminal.\n5. Reply `S9 done`."))
+    "4. Run `sleep 12` in the terminal.\n5. Reply `S9 done`."),
+     s9b="1. Call todo_list with no arguments.\n2. Run `sleep 8` in the terminal.\n3. Call todo_list with todos [].\n"
+         "4. Reply `S9b done`.")
 async def row_s9(run: Run) -> None:
     await run.pause("Row S9: start a screen recording of the chat on iOS, then press Enter.")
     asked = await run.send("s9")
-    sent = await run.reply(asked.at, "S9 done")
+    sent, final_done = await _after_final(run, asked.at, "S9 done")
     shown_frames = frames(run.rec.sent(asked.at))
-    first = "- [x] Найти письмо\n- [ ] **Проверить адрес**\n- [ ] Показать точку"
-    then = "- [x] Проверить адрес\n- [ ] **Показать точку**\n- [ ] ~~Ответить владельцу~~"
-    at_first = next((i for i, f in enumerate(shown_frames) if first in f.text), None)
-    at_then = next((i for i, f in enumerate(shown_frames) if then in f.text), None)
-    run.check("S9: the first write shows the previous, the current (bold) and the next item", at_first is not None)
+    plain = any(any(w in f.text for w in (_WINDOW_FIRST[1], _WINDOW_THEN[1])) for f in shown_frames)
+    at_first = next((i for i, f in enumerate(shown_frames) if any(w in f.text for w in _WINDOW_FIRST)), None)
+    at_then = next((i for i, f in enumerate(shown_frames) if any(w in f.text for w in _WINDOW_THEN)), None)
+    run.check("S9: the first write shows the previous, the current and the next item", at_first is not None)
     run.check("S9: the second write moves the window, the dropped item struck through",
               at_then is not None and at_first is not None and at_then > at_first)
-    run.check("S9: no frame shows more than three items", all(f.text.count("- [") <= 3 for f in shown_frames),
-              max((f.text.count("- [") for f in shown_frames), default=0))
-    run.check("S13: the answer carries no plan", not any("Найти письмо" in shown(m) for _, m in sent))
-    final_done = sent[-1][0].done if sent else time.time()
-    run.check("S13: no frame after the final answer", not [f for f in shown_frames if f.at > final_done + 3])
+    run.check("S9: no frame shows more than three items", all(_items(f.text) <= 3 for f in shown_frames),
+              max((_items(f.text) for f in shown_frames), default=0))
+    run.check("S13: one answer, and no message carries the plan", len(sent) == 1
+              and not any(t in shown(m) for _, m in sent for t in _PLAN_TEXTS), [shown(m) for _, m in sent])
+    run.check("S13: no frame after the final answer, a refresh cycle later",
+              not [f for f in shown_frames if f.at > final_done])
+    if plain:
+        run.note("S9: Telegram refused the rich draft here, so the plan went as plain text lines; iOS's drawing of "
+                 "the rich task list was not observed")
     await run.compare(asked.at, "Row S9: does iOS draw the plan under the line as a task list: the done step checked, "
                                 "the current one bold, the dropped one struck through, three items? Keep a "
                                 "screenshot.")
+    read = await run.send("s9b", "a new turn: the plan kept from s9 is read, not written")
+    await _after_final(run, read.at, "S9b done")
+    run.check("S9: reading a kept plan in a new turn shows no plan",
+              not any(_items(f.text) for f in frames(run.rec.sent(read.at))))
 
 
-@row("S13", "Stop with a plan on screen keeps Stopped and nothing of the plan", s13=(
+@row("S13", "Stop with a plan on screen keeps the partial answer without the plan", s13=(
     f"1. Call todo_list with todos {json.dumps(_PLAN_FIRST[:2], ensure_ascii=False)}.\n"
-    "2. Run `sleep 40` in the terminal.\n3. Reply `S13 done`."))
+    "2. Write the numbers from one to three hundred in English words, one per line, starting with `one`, then a "
+    "last line `S13 done`.\n3. Then call todo_list with todos []."))
 async def row_s13(run: Run) -> None:
     asked = await run.send("s13")
-    await run.rec.wait_for(lambda: any("Проверить адрес" in f.text for f in frames(run.rec.sent(asked.at))),
-                           timeout=90, what="a preview with the plan")
-    stop = await run.expect("stopped_message_generation", "tap Stop on the preview with the plan.", asked.at,
+    await run.rec.wait_for(lambda: any("Проверить адрес" in f.text and "one" in f.text.split()
+                                       for f in frames(run.rec.sent(asked.at))),
+                           timeout=120, what="a preview with the plan and the beginning of the answer")
+    stop = await run.expect("stopped_message_generation", "tap Stop on the preview, while it grows.", asked.at,
                             timeout=120)
-    await asyncio.sleep(20)
+    run.say("    Stop reached the bot; watching the chat for 60 s.")
+    await asyncio.sleep(60)
     calls = run.rec.sent(asked.at)
-    after = [shown(m) for c, m in messages(calls) if c.at >= stop.at]
-    run.check("S13: a persisted Stopped message", any("stopped" in t.lower() for t in after), after[:4])
-    run.check("S13: no message carries the plan", not any("Проверить адрес" in shown(m) for _, m in messages(calls)))
+    after = [(c, m) for c, m in messages(calls) if c.at >= stop.at]
+    stopped = [m for _, m in after if "stopped" in shown(m).lower()]
+    run.check("S13: a Stopped message that stays", stopped and not {m["message_id"] for m in stopped} & deleted(calls),
+              [shown(m) for _, m in after][:4])
+    partial = [shown(m) for _, m in after if "one" in shown(m).split() and "stopped" not in shown(m).lower()]
+    run.check("S13: the partial answer is kept once", len(partial) == 1, [p[:40] for p in partial])
+    run.check("S13: no message carries the plan",
+              not any(t in shown(m) for _, m in messages(calls) for t in _PLAN_TEXTS))
     run.check("S13: the preview stops within 5 s of the tap", not [f for f in frames(calls) if f.at > stop.at + 5])
-    run.check("S13: the stopped turn did not answer", not any("S13 done" in t for t in after))
-    await run.compare(asked.at, "Row S13: after Stop, did the preview and its plan go, leaving Stopped and nothing "
-                                "else?")
+    run.check("S13: the stopped turn did not finish", not any("S13 done" in shown(m) for _, m in messages(calls)))
+    steps = [m for m in agent_log(run.owner_id, asked.at) if m["role"] in ("assistant", "tool")]
+    last = max((m["at"] for m in steps), default=asked.at)
+    run.check("S13: the agent's last step is within 5 s of the tap", last <= stop.at + 5,
+              f"last step {last - stop.at:+.1f} s from the tap")
+    await run.compare(asked.at, "Row S13: after Stop, did the preview and its plan go, leaving Stopped and the "
+                                "partial answer without the plan?")
 
 
 _PROBES = (("a line break", "<tg-thinking>Первая строка\nВторая строка</tg-thinking>"),
@@ -566,26 +663,31 @@ _PROBES = (("a line break", "<tg-thinking>Первая строка\nВтора�
 @row("S14", "Whether a line break inside the thinking block shows as one")
 async def row_s14(run: Run) -> None:
     # An acceptance-only probe: the plugin never sends two lines there (docs/design-status.md, Frames). The kit
-    # sends the drafts itself, as the bot, every 10 s while the owner looks, since a draft lives 30 s.
-    findings = []
+    # sends the drafts itself, as the bot, every 10 s while the owner looks, since a draft lives 30 s. Each answer
+    # is a finding for the owner's choice of layout, not a pass or a fail.
     for what, markdown in _PROBES:
         params = {"chat_id": run.owner_id, "draft_id": secrets.randbits(31) or 1, "rich_message": {"markdown": markdown}}
         first = await run.rec.probe("sendRichMessageDraft", params)
-        run.check(f"Telegram took the probe with {what}", first.ok, first.error)
+        if not run.check(f"Telegram took the probe with {what}", first.ok, first.error):
+            continue
+        refused: list[str] = []
 
         async def refresh() -> None:
             while True:
                 await asyncio.sleep(10)
-                await run.rec.probe("sendRichMessageDraft", params)
+                again = await run.rec.probe("sendRichMessageDraft", params)
+                if not again.ok:
+                    refused.append(again.error)
         keeper = asyncio.get_running_loop().create_task(refresh())
         try:
-            two = await run.ask(f"Row S14 ({what}): does the preview in the chat show «Первая строка» and «Вторая "
-                                "строка» on two lines?")
+            seen = await run.ask(f"Row S14 ({what}): do you see a preview with «Первая строка» in the chat now?")
+            two = seen and await run.ask("Does it show «Первая строка» and «Вторая строка» on two lines?")
         finally:
             keeper.cancel()
-        findings.append(f"{what}: {'two lines' if two else 'one line'}")
-    # Each answer is a finding for the owner's choice of layout, not a pass or a fail.
-    run.check("the probes were looked at", len(findings) == len(_PROBES), "; ".join(findings))
+        outcome = "not visible to the owner" if not seen else "two lines" if two else "one line"
+        if refused:
+            outcome += f" (a refresh was refused: {refused[0][:80]})"
+        run.note(f"S14 probe with {what}: {outcome}")
 
 
 # --- row 11 and the owner's additions: actions -----------------------------------------------------------------

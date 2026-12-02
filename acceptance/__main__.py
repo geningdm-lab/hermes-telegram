@@ -84,6 +84,7 @@ def _report(results: list[Result], started: float, args: argparse.Namespace, rec
         lines += [f"- {'ok' if ok else 'FAIL'}: {what}" + (f" ({detail})" if detail and not ok else "")
                   for what, ok, detail in r.checks]
         lines += [f"- owner {'yes' if ok else 'NO'}: {question}" for question, ok in r.observed]
+        lines += [f"- finding: {finding}" for finding in r.findings]
         if r.error:
             lines += ["", "```text", r.error.strip(), "```"]
     return "\n".join(lines) + "\n"
