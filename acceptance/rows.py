@@ -345,20 +345,42 @@ async def row_15(run: Run) -> None:
 
 # --- rows 6, 7, 8, 9, 10: the preview ---------------------------------------------------------------------------
 
-@row("6", "The preview reads Contemplating..., then each status the agent sets", r6=(
-    "1. Call telegram_status with text \"Reading the samples...\".\n2. Run `sleep 8` in the terminal.\n"
-    "3. Call telegram_status with text \"Writing the answer...\".\n4. Run `sleep 8` in the terminal.\n"
-    "5. Reply `R6 done`."))
+def line(frame_text: str) -> str:
+    """The status line of a frame: its ``<tg-thinking>`` text, or a plain draft's first line."""
+    found = re.search(r"<tg-thinking>(.*?)</tg-thinking>", frame_text, re.DOTALL)
+    return found.group(1) if found else frame_text.split("\n", 1)[0]
+
+
+def _seconds(text: str) -> Optional[int]:
+    """The elapsed time a status line ends with (``· 12 с``, ``· 1 мин 5 с``), in seconds."""
+    found = re.search(r"· (?:(\d+) мин)? ?(?:(\d+) с)?$", text)
+    if not found or not any(found.groups()):
+        return None
+    return int(found.group(1) or 0) * 60 + int(found.group(2) or 0)
+
+
+@row("6", "The preview's line follows the work by itself, with the agent's headline", r6=(
+    "1. Run `sleep 14` in the terminal.\n2. Call telegram_status with text \"Читаю образцы\".\n"
+    "3. Run `sleep 8` in the terminal.\n4. Reply `R6 done`."))
 async def row_6(run: Run) -> None:
+    # docs/design-status.md amends row 6: S1, S3 and S8 here, row 8 with them.
     await run.pause("Row 6: start a screen recording of the chat on iOS, then press Enter.")
     asked = await run.send("r6")
     sent = await run.reply(asked.at, "R6 done")
     shown_frames = frames(run.rec.sent(asked.at))
-    texts = [f.text for f in shown_frames]
-    firsts = [next((i for i, t in enumerate(texts) if s in t), None)
-              for s in ("Contemplating...", "Reading the samples...", "Writing the answer...")]
-    run.check("the preview reads Contemplating..., then each status, in order",
-              None not in firsts and firsts == sorted(firsts), firsts)
+    lines = [line(f.text) for f in shown_frames]
+    run.check("the preview opens with Думаю...", lines[:1] == ["Думаю..."], lines[:3])
+    running = next((i for i, t in enumerate(lines) if t.startswith("Выполняю")), None)
+    run.check("S1: the line names the running terminal by itself, before the agent sets any status",
+              running is not None and all(t.startswith("Думаю...") for t in lines[:running]), lines[:8])
+    timed = [_seconds(t) for t in lines if t.startswith("Выполняю ·")]
+    run.check("S3: from 10 s on the line shows how long the terminal has run", any(t and t >= 10 for t in timed),
+              timed)
+    headline = next((i for i, t in enumerate(lines) if t.startswith("Читаю образцы · ")), None)
+    run.check("S8: the agent's status is a headline beside the live state, after the first sleep",
+              headline is not None and running is not None and headline > running,
+              lines[headline] if headline is not None else lines[-3:])
+    run.check("S1: no frame shows the command", not any("sleep" in f.text for f in shown_frames))
     run.check("every frame has the Stop button", shown_frames and all(f.can_stop for f in shown_frames),
               sum(not f.can_stop for f in shown_frames))
     run.check("row 8: one answer message and nothing else from the bot",
@@ -366,8 +388,9 @@ async def row_6(run: Run) -> None:
     final_done = sent[-1][0].done if sent else time.time()
     late = [f for f in shown_frames if f.at > final_done + 3]
     run.check("row 8: no frame after the final answer", not late, len(late))
-    await run.compare(asked.at, "Rows 6 and 8: does the recording show Contemplating..., then each status, and after "
-                                "the answer no preview left? Stop the recording and keep it.")
+    await run.compare(asked.at, "Rows 6 and 8: does the recording show Думаю..., then Выполняю with a time from 10 s "
+                                "on, then «Читаю образцы · Выполняю», and after the answer no preview left? Stop the "
+                                "recording and keep it.")
 
 
 @row("7", "The preview shows the answer growing until the final replaces it", r7=(
@@ -433,6 +456,136 @@ async def row_10(run: Run) -> None:
     finally:
         run.say("    Restarting the gateway normally...")
         await asyncio.to_thread(run.gateway.start)
+
+
+# --- the preview's live status and plan (docs/design-status.md, slice 2) -------------------------------------
+
+_HEARTBEAT = ("⏳", "Работаю —", "Working —")  # gateway.progress.working_heartbeat, in Russian and English
+
+
+@row("S4", "Hermes' still-working message stays out while the preview shows the time",
+     s4="Run `sleep 50` in the terminal. Then reply `S4 done`.")
+async def row_s4(run: Run) -> None:
+    run.say("    Restarting the gateway with Hermes' heartbeat every 15 s...")
+    await asyncio.to_thread(run.gateway.start, notify_interval=15)
+    try:
+        asked = await run.send("s4")
+        sent = await run.reply(asked.at, "S4 done", timeout=180)
+        beats = [shown(m) for _, m in sent if any(mark in shown(m) for mark in _HEARTBEAT)]
+        run.check("S4: no still-working message in the chat during the 50 s turn", not beats, beats)
+        timed = [_seconds(line(f.text)) for f in frames(run.rec.sent(asked.at))]
+        run.check("S3: the line's time kept moving past 30 s", any(t and t >= 30 for t in timed),
+                  [t for t in timed if t][-5:])
+        run.check("the answer arrived", any("S4 done" in shown(m) for _, m in sent))
+        await run.compare(asked.at, "Row S4: while the preview showed the time, did no «⏳ Работаю» message appear?")
+    finally:
+        run.say("    Restarting the gateway normally...")
+        await asyncio.to_thread(run.gateway.start)
+
+
+@row("S6", "The line says the turn waits for an approval",
+     s6="1. Run `rm -rf /tmp/hermes-acceptance-row-s6` in the terminal.\n2. Reply `S6 done`.")
+async def row_s6(run: Run) -> None:
+    asked = await run.send("s6")
+    await run.rec.wait_for(lambda: next((m for _, m in messages(run.rec.sent(asked.at)) if m.get("reply_markup")),
+                                        None), timeout=120, what="the approval prompt")
+    prompt = next(c for c, m in messages(run.rec.sent(asked.at)) if m.get("reply_markup"))
+    waiting = await run.rec.wait_for(
+        lambda: next((f for f in frames(run.rec.sent(prompt.at)) if line(f.text) == "Жду подтверждения"), None),
+        timeout=30, what="the preview reading Жду подтверждения under the prompt")
+    tap = await run.expect("callback_query", "look at the preview under the approval prompt, then tap the button "
+                                             "that allows the command once.", asked.at)
+    sent = await run.reply(asked.at, "S6 done", quiet=5)
+    after = [line(f.text) for f in frames(run.rec.sent(tap.at + 2))]
+    run.check("S6: the preview under the prompt read Жду подтверждения", waiting is not None)
+    run.check("S6: it stopped saying so once the approval was settled", "Жду подтверждения" not in after, after)
+    run.check("the work went on after the tap", any("S6 done" in shown(m) for _, m in sent))
+    await run.compare(asked.at, "Row S6: did the preview under the approval prompt read «Жду подтверждения» until "
+                                "you tapped?")
+
+
+_PLAN_FIRST = [{"id": "1", "content": "Найти письмо", "status": "completed"},
+               {"id": "2", "content": "Проверить адрес", "status": "in_progress"},
+               {"id": "3", "content": "Показать точку", "status": "pending"},
+               {"id": "4", "content": "Ответить владельцу", "status": "pending"}]
+_PLAN_THEN = [{"id": "2", "status": "completed"}, {"id": "3", "status": "in_progress"},
+              {"id": "4", "status": "cancelled"}]
+
+
+@row("S9", "The agent's plan shows as three items under the line", s9=(
+    f"1. Call todo_list with todos {json.dumps(_PLAN_FIRST, ensure_ascii=False)}.\n"
+    "2. Run `sleep 12` in the terminal.\n"
+    f"3. Call todo_list with merge true and todos {json.dumps(_PLAN_THEN, ensure_ascii=False)}.\n"
+    "4. Run `sleep 12` in the terminal.\n5. Reply `S9 done`."))
+async def row_s9(run: Run) -> None:
+    await run.pause("Row S9: start a screen recording of the chat on iOS, then press Enter.")
+    asked = await run.send("s9")
+    sent = await run.reply(asked.at, "S9 done")
+    shown_frames = frames(run.rec.sent(asked.at))
+    first = "- [x] Найти письмо\n- [ ] **Проверить адрес**\n- [ ] Показать точку"
+    then = "- [x] Проверить адрес\n- [ ] **Показать точку**\n- [ ] ~~Ответить владельцу~~"
+    at_first = next((i for i, f in enumerate(shown_frames) if first in f.text), None)
+    at_then = next((i for i, f in enumerate(shown_frames) if then in f.text), None)
+    run.check("S9: the first write shows the previous, the current (bold) and the next item", at_first is not None)
+    run.check("S9: the second write moves the window, the dropped item struck through",
+              at_then is not None and at_first is not None and at_then > at_first)
+    run.check("S9: no frame shows more than three items", all(f.text.count("- [") <= 3 for f in shown_frames),
+              max((f.text.count("- [") for f in shown_frames), default=0))
+    run.check("S13: the answer carries no plan", not any("Найти письмо" in shown(m) for _, m in sent))
+    final_done = sent[-1][0].done if sent else time.time()
+    run.check("S13: no frame after the final answer", not [f for f in shown_frames if f.at > final_done + 3])
+    await run.compare(asked.at, "Row S9: does iOS draw the plan under the line as a task list: the done step checked, "
+                                "the current one bold, the dropped one struck through, three items? Keep a "
+                                "screenshot.")
+
+
+@row("S13", "Stop with a plan on screen keeps Stopped and nothing of the plan", s13=(
+    f"1. Call todo_list with todos {json.dumps(_PLAN_FIRST[:2], ensure_ascii=False)}.\n"
+    "2. Run `sleep 40` in the terminal.\n3. Reply `S13 done`."))
+async def row_s13(run: Run) -> None:
+    asked = await run.send("s13")
+    await run.rec.wait_for(lambda: any("Проверить адрес" in f.text for f in frames(run.rec.sent(asked.at))),
+                           timeout=90, what="a preview with the plan")
+    stop = await run.expect("stopped_message_generation", "tap Stop on the preview with the plan.", asked.at,
+                            timeout=120)
+    await asyncio.sleep(20)
+    calls = run.rec.sent(asked.at)
+    after = [shown(m) for c, m in messages(calls) if c.at >= stop.at]
+    run.check("S13: a persisted Stopped message", any("stopped" in t.lower() for t in after), after[:4])
+    run.check("S13: no message carries the plan", not any("Проверить адрес" in shown(m) for _, m in messages(calls)))
+    run.check("S13: the preview stops within 5 s of the tap", not [f for f in frames(calls) if f.at > stop.at + 5])
+    run.check("S13: the stopped turn did not answer", not any("S13 done" in t for t in after))
+    await run.compare(asked.at, "Row S13: after Stop, did the preview and its plan go, leaving Stopped and nothing "
+                                "else?")
+
+
+_PROBES = (("a line break", "<tg-thinking>Первая строка\nВторая строка</tg-thinking>"),
+           ("a <br>", "<tg-thinking>Первая строка<br>Вторая строка</tg-thinking>"))
+
+
+@row("S14", "Whether a line break inside the thinking block shows as one")
+async def row_s14(run: Run) -> None:
+    # An acceptance-only probe: the plugin never sends two lines there (docs/design-status.md, Frames). The kit
+    # sends the drafts itself, as the bot, every 10 s while the owner looks, since a draft lives 30 s.
+    findings = []
+    for what, markdown in _PROBES:
+        params = {"chat_id": run.owner_id, "draft_id": secrets.randbits(31) or 1, "rich_message": {"markdown": markdown}}
+        first = await run.rec.probe("sendRichMessageDraft", params)
+        run.check(f"Telegram took the probe with {what}", first.ok, first.error)
+
+        async def refresh() -> None:
+            while True:
+                await asyncio.sleep(10)
+                await run.rec.probe("sendRichMessageDraft", params)
+        keeper = asyncio.get_running_loop().create_task(refresh())
+        try:
+            two = await run.ask(f"Row S14 ({what}): does the preview in the chat show «Первая строка» and «Вторая "
+                                "строка» on two lines?")
+        finally:
+            keeper.cancel()
+        findings.append(f"{what}: {'two lines' if two else 'one line'}")
+    # Each answer is a finding for the owner's choice of layout, not a pass or a fail.
+    run.check("the probes were looked at", len(findings) == len(_PROBES), "; ".join(findings))
 
 
 # --- row 11 and the owner's additions: actions -----------------------------------------------------------------

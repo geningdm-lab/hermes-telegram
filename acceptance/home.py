@@ -105,14 +105,15 @@ def prepare(owner_id: int, *, provider: str, model: str, api: str, playbook: str
 
 
 class Gateway:
-    """The gateway child serving the bot; ``broken`` starts it with a model key the provider refuses."""
+    """The gateway child serving the bot; ``broken`` starts it with a model key the provider refuses,
+    ``notify_interval`` with Hermes' long-running heartbeat every that many seconds instead of 180."""
 
     def __init__(self, owner_id: int) -> None:
         self.owner_id = owner_id
         self.proc: Optional[subprocess.Popen] = None
         self.console = STATE / "gateway-console.log"
 
-    def _env(self, broken: bool) -> dict[str, str]:
+    def _env(self, broken: bool, notify_interval: Optional[int] = None) -> dict[str, str]:
         env = dict(os.environ)
         missing = [k for k in ("TELEGRAM_BOT_TOKEN",) if not env.get(k)]
         if missing or not any(env.get(k) for k in _KEY_VARS):
@@ -127,15 +128,20 @@ class Gateway:
             for key in _KEY_VARS:
                 if env.get(key):
                     env[key] = BROKEN_KEY
+        if notify_interval is not None:
+            env["HERMES_AGENT_NOTIFY_INTERVAL"] = str(notify_interval)  # gateway/run_turn.py:1978
+        else:
+            env.pop("HERMES_AGENT_NOTIFY_INTERVAL", None)
         return env
 
-    def start(self, *, broken: bool = False, timeout: float = 90.0) -> None:
+    def start(self, *, broken: bool = False, notify_interval: Optional[int] = None, timeout: float = 90.0) -> None:
         self.stop()
         log_path = HOME / "logs" / "gateway.log"
         before = log_path.stat().st_size if log_path.exists() else 0
         with open(self.console, "a", encoding="utf-8") as console:
             self.proc = subprocess.Popen([sys.executable, "-m", "hermes_cli.main", "gateway", "run"], cwd=str(HOME),
-                                         env=self._env(broken), stdin=subprocess.DEVNULL, stdout=console,
+                                         env=self._env(broken, notify_interval), stdin=subprocess.DEVNULL,
+                                         stdout=console,
                                          stderr=subprocess.STDOUT, start_new_session=True)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
