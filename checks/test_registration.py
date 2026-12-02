@@ -51,6 +51,12 @@ class _Ctx:
     def register_cli_command(self, name: str, *args: Any, **kwargs: Any) -> None:
         self.cli_commands = [*getattr(self, "cli_commands", []), name]
 
+    def register_middleware(self, kind: str, callback: Any) -> None:
+        self.middleware = [*getattr(self, "middleware", []), kind]
+
+    def register_hook(self, name: str, callback: Any) -> None:
+        self.hooks = [*getattr(self, "hooks", []), name]
+
 
 def _registered(register_fn) -> dict[str, Any]:
     ctx = _Ctx()
@@ -185,3 +191,14 @@ def test_the_plugin_registers_its_agent_tools_in_the_telegram_toolset():
                                  "telegram_status", "telegram_sticker", "telegram_widget"]
     assert {t["toolset"] for t in ctx.tools.values()} == {"telegram"}
     assert all(t["is_async"] for t in ctx.tools.values())
+
+
+def test_the_plugin_registers_what_the_live_status_reads():
+    # docs/design-status.md: the gateway checks show the middleware and the approval hooks at work, not the API
+    # hooks, whose effect a gateway at the pin cannot stage (test_status_gateway.py); a dropped registration shows
+    # here.
+    ctx = _Ctx()
+    register(ctx)
+    assert ctx.middleware == ["tool_execution"]
+    assert sorted(ctx.hooks) == ["api_request_error", "on_human_input_request", "on_human_input_resolved",
+                                 "post_api_request", "pre_api_request"]
