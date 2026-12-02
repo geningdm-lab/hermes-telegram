@@ -602,3 +602,32 @@ Found by the new e2e check, not by the review: escaping `[` and `(` with a backs
 | Finding | Evidence | What would reopen it |
 |---|---|---|
 | [P2] A child whose session rotates by compression loses its stop | Rotation happens only with `compression.in_place: false`; the default is `true` (hermes-agent@28ef6e4 `hermes_cli/config_defaults.py:672`), and homelab does not change it. With it off, the card ends `unknown` after two minutes and is unpinned: nothing stays pinned. Resolving the lineage needs the session database on every unmatched stop. | A profile that turns `compression.in_place` off. |
+
+## Subagent cards, slice 2
+
+Review: Codex `gpt-6.2-astra`, effort `high`, scope `branch:subagent-cards/1-cards` (`2991e5a`) at `2edcedb`, 2026-12-02 (docs/subagent-card.md, Stop). Ten findings: seven accepted and fixed, two accepted in part, one disputed. The tests named are in `checks/test_card_stop.py`, or `checks/e2e/test_subagent_cards.py` where marked e2e; each was checked against a mutation of its fix.
+
+### Accepted and fixed
+
+| Finding | Fix |
+|---|---|
+| [P1] Stop ignores the tap's current route | the card keeps the profile its chat was routed to when it was made; a tap whose chat now routes elsewhere, or to no profile, is "expired"; `test_a_tap_after_the_chat_was_routed_to_another_profile_stops_nothing` |
+| [P2] A late tap from an earlier run stops the next one | each run gets a new Stop token, and a card kept before slice 2 gets one when it runs again; `test_a_late_tap_from_an_earlier_run_does_not_stop_the_next_one` |
+| [P2] The stopping state and the answer wait for the interrupt | the card is kept as `stopping` and shown, and the tap answered, before `interrupt_subagent` runs on a worker thread; a card the store cannot keep is not stopped ("Please try again"); `test_a_working_card_shows_stop_and_a_tap_stops_that_subagent` |
+| [P2] Stop is accepted while the child is already building its result | refused when Hermes has closed the child's steering (`accepting_steer`), read under the registry lock; the card still shows how the child really ended; `test_stop_refuses_a_subagent_that_is_no_longer_the_cards_running_one` |
+| [P2] The root of a chat that takes no root texts takes Stop | `extra.ignore_root_dm` with DM topics refuses taps in the root too (`_root_dm_is_lobby`); `test_a_root_chat_that_takes_no_texts_takes_no_stop` |
+| [P2] The e2e check proves neither the sibling's outcome nor the parent's result | e2e: two subagents, Stop on one: it ends stopped, the other done, and the parent's next request carries the interrupted result; `test_stop_on_one_card_stops_that_subagent_only_and_lumi_gets_its_interrupted_result` |
+| [P3] The e2e check may click another test's Stop | it finds its own card's message first, then that card's Stop, and matches the callback answer to its own query |
+
+### Accepted in part
+
+| Finding | What was done, and what was not |
+|---|---|
+| [P2] Verify the live child at the interrupt boundary | the owner session and open steering are checked under the registry lock just before; the interrupt itself is Hermes' `interrupt_subagent`, which looks the id up again. Between the two, a second conversation's child would have to register under the same random 32-bit id within the same moment. Binding the interrupt to the exact agent object needs Hermes' private interrupt internals (`_delegate_stop_requested`); not taken. Reopen if Hermes exposes an interrupt by agent or by owner. |
+| [P1] Reauthorize Stop against the live sender policy | Stop is admitted exactly as slice 4's taps are (`_actor_admitted`, docs/design.md, Events), which this design names as the rule for every button. A tap is possible only in the tapping user's own private chat, on a subagent started for that chat. Changing the admission of taps belongs to slice 4's buttons and Stop together. Reopen with slice 4's admission. |
+
+### Disputed
+
+| Finding | Evidence | What would reopen it |
+|---|---|---|
+| [P3] The bot-message record keeps a stale keyboard for a card | a card is recorded with kind `card` (`checks/test_cards.py`, `test_a_subagent_of_the_owners_turn_gets_a_card_replying_to_the_owner_pinned_silently`), and `telegram_message` edits only kind `text` (`hermes_telegram/tools.py:563`): no generic edit reads that keyboard. | A tool that edits cards. |

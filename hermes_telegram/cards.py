@@ -21,6 +21,9 @@ kept up to date from Hermes' delegation lifecycle and pinned while its subagent 
 - A final state is terminal for its run; a ``subagent_start`` for a card whose subagent has ended starts the
   card's next run.
 - A card's Telegram calls go one at a time per chat and wait out the chat's flood window, which a refusal arms.
+- Slice 2: a working card has a Stop button (callback data ``ts:<token>``, the token kept on the card). A tap, from a
+  user the adapter admits in that private chat, on that card's own message, stops that subagent
+  (``interrupt_subagent``); the agent learns of it from the interrupted result Hermes delivers, not from the tap.
 - Cards are kept in ``telegram_subagent_cards.json`` under the profile's Hermes home. A card a process before
   this one left active is settled (stopped, or never started) and unpinned when the adapter connects.
 """
@@ -30,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
 import time
 import weakref
 from dataclasses import asdict, dataclass, replace
@@ -55,6 +59,7 @@ CARD_MEMORY = 500  # finished cards kept; active or unreconciled ones are never 
 TASK_LINE_CHARS = 80
 REPLY_INDEX_CHARS = 1900  # Hermes keeps 2000 characters of a sent text for replies (gateway/rich_sent_store.py)
 PIN_GROUP = -6  # the pin's service message, before Hermes' own handlers (group 0)
+STOP_PREFIX = "ts:"  # a card's Stop button; slice 4's choices are "tb:"
 
 
 class CardState(str, Enum):
@@ -208,6 +213,7 @@ class Card:
     pin_done: bool = False
     shown: str = ""  # the text Telegram shows now
     failures: int = 0  # Telegram calls that failed in a row
+    stop_token: str = ""  # the Stop button's callback data, after STOP_PREFIX
 
     @property
     def final(self) -> bool:
@@ -222,7 +228,8 @@ class Card:
         return cls(subagent_id=report.subagent_id, bot=bot, profile=place.profile, chat_id=place.chat_id,
                    thread_id=place.thread_id, reply_to=reply_to, lang=place.lang, task=report.task, role=report.role,
                    child_session_id=report.child_session_id, parent_session_id=report.parent_session_id,
-                   parent_turn_id=report.parent_turn_id, state=CardState.QUEUED, started_at=now, updated_at=now)
+                   parent_turn_id=report.parent_turn_id, state=CardState.QUEUED, started_at=now, updated_at=now,
+                   stop_token=secrets.token_urlsafe(9))
 
     def same_child(self, report: StartReport) -> bool:
         """Whether ``report`` is about this card's subagent: the id is a random 32-bit suffix, so the lineage
@@ -238,7 +245,7 @@ class Card:
         return replace(self, state=CardState.QUEUED, runs=self.runs + 1, started_at=now, updated_at=now,
                        ended_at=None, delegation_id=None, last_tool="", tool_calls=0, in_turn=in_turn,
                        pin_done=False, child_session_id=report.child_session_id or self.child_session_id,
-                       task=report.task or self.task)
+                       task=report.task or self.task, stop_token=secrets.token_urlsafe(9))  # a late tap is run 1's
 
     def ended_as(self, state: CardState, now: float) -> "Card":
         """A final state for this run; a card already final keeps its own."""
@@ -344,6 +351,14 @@ TEXTS: dict[str, dict[str, str]] = {
         "ran_for": "Ran for {elapsed}",
         "run": "Run {n}",
         "no_task": "(no task given)",
+        "stop": "Stop",
+        "stop_sent": "Stopping",
+        "already_stopping": "Already stopping",
+        "finished": "This subagent has finished",
+        "not_this_card": "This button has expired",
+        "not_allowed": "You cannot use these buttons.",
+        "not_here": "These buttons work in the private chat with the bot only",
+        "try_again": "Please try again",
     },
     "ru": {
         "state.queued": "ждёт запуска",
@@ -367,6 +382,14 @@ TEXTS: dict[str, dict[str, str]] = {
         "ran_for": "Работал {elapsed}",
         "run": "Запуск {n}",
         "no_task": "(задача не указана)",
+        "stop": "Остановить",
+        "stop_sent": "Останавливаю",
+        "already_stopping": "Уже останавливается",
+        "finished": "Этот сабагент уже закончил",
+        "not_this_card": "Эта кнопка устарела",
+        "not_allowed": "Вы не можете пользоваться этими кнопками.",
+        "not_here": "Эти кнопки работают только в личном чате с ботом",
+        "try_again": "Попробуйте ещё раз",
     },
 }
 KEY_PREFIX = "hermes_telegram.card."
@@ -443,6 +466,14 @@ def render(card: Card, now: float, *, rich: bool) -> str:
     while len(lit(full)) > budget and full:
         full = _one_line(full, max(0, len(full) - max(8, len(lit(full)) - budget)))
     return "\n".join(head + details + ["", lit(full)] + tail)
+
+
+def card_markup(card: Card) -> dict[str, Any]:
+    """The card's keyboard: Stop while its subagent works, none otherwise (an empty keyboard removes it)."""
+    if card.state is not CardState.WORKING or not card.stop_token:
+        return {"inline_keyboard": []}
+    return {"inline_keyboard": [[{"text": _say("stop", card.lang or "en"),
+                                  "callback_data": STOP_PREFIX + card.stop_token}]]}
 
 
 # --- the store ------------------------------------------------------------------------------------------------
@@ -727,6 +758,8 @@ class SubagentCardsMixin:
             if place is None or not report.top_level:
                 return
             changed = Card.new(report, place, bot=self._bot_identity(), reply_to=owner_message, now=now)
+            # The profile the chat is routed to, as a tap on the card will be routed (slice 2 compares them).
+            changed = replace(changed, profile=self._route_profile(place.chat_id, place.thread_id) or "")
         if not self._keep_card(changed):
             return  # a card the store cannot keep would be left pinned after a restart: none is shown
         self._card_task(self._show_card(changed.subagent_id))
@@ -799,15 +832,17 @@ class SubagentCardsMixin:
         turn = self._human_turns().get((card.chat_id, card.reply_to)) if card.reply_to else None
         if turn is not None:
             metadata = dict(turn.metadata)
+        keyboard = card_markup(card)
+        markup = keyboard if keyboard["inline_keyboard"] else None
         if as_rich:
-            result = await self.send_single(card.chat_id, text, None, metadata, reply_to=card.reply_to)
+            result = await self.send_single(card.chat_id, text, markup, metadata, reply_to=card.reply_to)
             refused = (not result.success and not result.retryable
                        and not (result.raw_response or {}).get("ambiguous_delivery"))
             if not refused:
                 return self._sent(card, result, text, rich=True)
             logger.info("[%s] Telegram refused a rich subagent card: %s; sent as text", self.name, result.error)
         text = render(card, now, rich=False)
-        result = await self.send_single(card.chat_id, text, None, metadata, reply_to=card.reply_to, literal=True)
+        result = await self.send_single(card.chat_id, text, markup, metadata, reply_to=card.reply_to, literal=True)
         return self._sent(card, result, text, rich=False)
 
     def _sent(self, card: Card, result: Any, text: str, *, rich: bool) -> Optional[Card]:
@@ -826,13 +861,14 @@ class SubagentCardsMixin:
         from .harvested.adapter_module import normalize_telegram_chat_id
 
         target = {"chat_id": normalize_telegram_chat_id(card.chat_id), "message_id": int(card.message_id or 0)}
+        markup = card_markup(card)  # every edit sets the keyboard: Stop while working, none otherwise
         try:
             if card.rich:
                 await self._bot.do_api_request("editMessageText", api_kwargs={
-                    **target, "rich_message": {"markdown": rich.prepare_markdown(text)}})
+                    **target, "rich_message": {"markdown": rich.prepare_markdown(text)}, "reply_markup": markup})
             else:
                 # Literal: the task is the model's words. None, not omitted, so no default parse mode applies.
-                await self._bot.edit_message_text(text=text, parse_mode=None, **target)
+                await self._bot.edit_message_text(text=text, parse_mode=None, reply_markup=markup, **target)
         except Exception as exc:
             if "message is not modified" in str(exc).lower():
                 return replace(card, shown=text, failures=0)
@@ -909,6 +945,76 @@ class SubagentCardsMixin:
         except Exception as exc:
             logger.info("[%s] the pin line of a subagent card stays: %s", self.name, type(exc).__name__)
         raise ApplicationHandlerStop
+
+    # --- Stop (slice 2) ---------------------------------------------------------------------------------------------
+
+    async def _handle_callback_query(self, update: Any, context: Any) -> None:
+        query = getattr(update, "callback_query", None)
+        if query is None or not str(getattr(query, "data", "") or "").startswith(STOP_PREFIX):
+            return await super()._handle_callback_query(update, context)
+        self._accept_update()
+        answer, subagent_id = await self._card_stop(query)
+        await self._answer_quietly(query, answer)  # at once: Telegram allows a callback only so long
+        if subagent_id is not None:
+            from tools.delegate_tool_registry import interrupt_subagent
+
+            if not await asyncio.to_thread(interrupt_subagent, subagent_id):
+                logger.info("[%s] a stopped subagent had already ended; its outcome comes as it is", self.name)
+
+    def _tap_profile(self, chat_id: str, thread_id: Any) -> Optional[str]:
+        """The profile a tap here is routed to, as a text would be; ``None`` when no route resolves."""
+        try:
+            source = self.build_source(chat_id=chat_id, chat_type="dm", user_id=chat_id,
+                                       thread_id=str(thread_id) if thread_id else None)
+        except Exception:
+            return None
+        return getattr(source, "profile", None) or ""
+
+    def _root_dm_is_lobby(self, chat_id: str, thread_id: Any) -> bool:
+        """``extra.ignore_root_dm``: a private chat with DM topics drops root texts, so its root takes no taps
+        either (``_root_lobby_key``)."""
+        return bool(self.config.extra.get("ignore_root_dm", False) and thread_id is None
+                    and chat_id in getattr(self, "_dm_topic_chat_ids", ()))
+
+    @staticmethod
+    def _still_stoppable(card: Card) -> bool:
+        """Whether the subagent Hermes runs under the card's id is the card's own, and not yet finishing: Hermes
+        closes its steering before it builds the result (``_close_subagent_steering``), and an id may be reused
+        by another conversation's child."""
+        from tools.delegate_tool_registry import _active_subagents, _active_subagents_lock
+
+        with _active_subagents_lock:
+            record = _active_subagents.get(card.subagent_id)
+            return bool(record and record.get("accepting_steer", True) and card.parent_session_id
+                        and str(record.get("owner_agent_session_id") or "") == card.parent_session_id)
+
+    async def _card_stop(self, query: Any) -> tuple[Optional[str], Optional[SubagentId]]:
+        """A tap on a card's Stop: what Telegram shows the user who tapped, and the subagent to interrupt once that
+        answer is given. The card is marked stopping first, so it shows the stop at once."""
+        cb = self._callback_ctx(query)
+        message = query.message
+        card = next((c for c in self._my_cards() if c.stop_token and STOP_PREFIX + c.stop_token == query.data), None)
+        lang = card.lang if card is not None else "en"
+        if str(cb.get("chat_type") or "") != "private" or message is None:
+            return _say("not_here", lang), None
+        chat_id, thread_id = str(cb["chat_id"]), self._effective_message_thread_id(message)
+        if not self._actor_admitted(query.from_user, chat_id, thread_id) or self._root_dm_is_lobby(chat_id, thread_id):
+            return _say("not_allowed", lang), None
+        # Telegram does not promise that a query's message holds a button with that data: the card must be this one,
+        # and the chat must still be routed to the profile it was made for.
+        if (card is None or card.chat_id != chat_id or card.message_id != str(message.message_id)
+                or (card.thread_id or None) != (str(thread_id) if thread_id else None)
+                or self._tap_profile(chat_id, thread_id) != (card.profile or "")):
+            return _say("not_this_card", lang), None
+        if card.state is CardState.STOPPING:
+            return _say("already_stopping", lang), None
+        if card.state is not CardState.WORKING or not self._still_stoppable(card):
+            return _say("finished", lang), None
+        if not self._keep_card(card.stopping(time.time())):
+            return _say("try_again", lang), None
+        self._card_task(self._show_card(card.subagent_id))
+        logger.info("[%s] a subagent is stopped from its card", self.name)
+        return _say("stop_sent", lang), card.subagent_id
 
     # --- refresh and settling -------------------------------------------------------------------------------------
 
