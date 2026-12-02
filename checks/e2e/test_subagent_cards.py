@@ -70,7 +70,7 @@ def test_a_background_subagent_gets_a_card_that_follows_it_and_unpins_when_it_en
 
 
 def test_stop_on_one_card_stops_that_subagent_only_and_lumi_gets_its_interrupted_result(rig):
-    # Slice 2 (S10): of two subagents, the stopped one ends stopped and the other done; the result that comes back
+    # Slice 2 (C10): of two subagents, the stopped one ends stopped and the other done; the result that comes back
     # to the parent says which was interrupted.
     from tests.e2e.core.platforms._helpers import wait_until
 
