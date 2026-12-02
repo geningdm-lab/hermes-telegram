@@ -484,3 +484,33 @@ Codex, same model and effort, at `28db0ce`, 2026-12-02. Fifteen findings; the de
 #### Disputed
 
 [P1] A successful merge can publish plan text that predates the user-visible authoring hint. A preview is seen only by the user of the private chat whose turn it shows, the admitted user the agent is working for. A merged-back item was written by the agent for a task in that same chat, so drawing it shows that user the agent's own words about their own task, as an earlier answer would. The rule against arguments and mail content governs what the plugin derives on its own (S1), and the plugin derives nothing from a plan item. Recorded as author's choice 8 for the owner. Reopens if the owner wants items from earlier turns hidden, or if a preview can be seen by anyone but that user.
+
+## Live status, slice 1, PR #21
+
+Review: Codex `gpt-6.2-astra`, effort `high`, scope `branch:origin/design/live-status` at `66929c2`, 2026-12-02. Nineteen findings; the fixes are in `89a306a`. Checks marked were run against a deliberate break of their fix and failed.
+
+| Finding | Resolution |
+|---|---|
+| [P1] Reject inherited tokens on synthetic queued follow-ups | Accepted: the token keeps its event's message id, and `status.current()` drops a context whose running `turn_event` has another of its own; `test_only_the_turn_that_started_the_work_gets_its_events` runs a call under Hermes' `set_session_vars(turn_event=...)` (mutation-checked). Hermes' turn event is another object than the adapter's event, with the same message id, seen in the gateway run |
+| [P1] Release the follow-up token if its first draft is cancelled | Accepted: `on_processing_start` removes the preview and its token on `CancelledError`; `test_a_cancelled_first_frame_leaves_no_preview_and_no_token` (mutation-checked) |
+| [P1] Bind headline writes to the preview of the calling turn | Accepted: `telegram_status` reads the token in its own context and `set_preview_status` requires it; `test_a_headline_reaches_only_the_preview_of_the_calling_turn` (mutation-checked); the gateway check sees the headline, so the token reaches tool handlers |
+| [P2] Match heartbeats to the exact chat and topic | Accepted: exact `_preview` lookup; `test_the_heartbeat_is_dropped_only_beside_this_topics_preview_while_its_draft_is_shown` (mutation-checked). The `generic` heartbeat is recognised by the same sender check; not staged |
+| [P2] Suppress heartbeats only while a draft can replace them | Accepted: only when a frame went out within 30 s; same test (mutation-checked) |
+| [P2] Recognize model retries that emit no error hook | Accepted as a limitation, not tracked: the design's S5 now covers reported failures only and names the unreported ones, including what the gateway run showed (a failed stream retried inside one request) |
+| [P2] Exclude the tool-search batch wrapper from running-call counts | Accepted: `tool_call` is never shown as running. Not tested: a connector batch needs a connector |
+| [P2] Keep one status refresh pending through the actual send | Accepted: one pending frame per preview for state, plan and headline, skipped when a later frame already showed the change |
+| [P2] Apply the Desktop guard to the plan as well as the answer | Accepted: the guard reads line, plan and answer; `test_a_plan_in_cjk_goes_as_a_plain_draft_with_hermes_markers` (mutation-checked) |
+| [P2] Resolve Russian labels without English fallback or loop I/O | Accepted: a Russian verb equal to the English one is not used, and labels are resolved in the middleware on the tool's thread; `test_a_tool_is_named_in_russian_by_what_it_does_never_in_english_or_by_its_name` with a synthetic catalog (mutation-checked) |
+| [P2] Verify API and approval hooks through Hermes dispatch | Accepted in part: `test_an_approval_wait_shows_on_the_line` at the gateway; the API hooks' registration in `test_the_plugin_registers_what_the_live_status_reads`. Their effect could not be staged at the gateway (S5 above); a traced run showed `pre_api_request` and `post_api_request` arriving with the turn's token |
+| [P2] Make the isolation check send an observable stale event | Accepted: the earlier turn now starts a call from its saved context, and the released token is asserted. Automatic resume, cron and two profiles each with the plugin are covered by the token rules, not staged; see Disputed |
+| [P2] Stage a visible plan in the lifecycle race checks | Accepted in part: the final races a pending frame with a plan on screen, timed by the stand-in's own record, and Stop keeps the partial answer without the plan. Rows 7, 10 and 17 are not run again with a plan |
+| [P2] Exercise plan reads, replacements and clears through middleware | Accepted: `test_the_plan_follows_writes_only` (read before any write, write, merge, null, rejected, empty; mutation-checked); the gateway script sets a second headline |
+| [P2] Test middleware transparency at the downstream boundary | Accepted: calls go through Hermes' `run_tool_execution_middleware` with a recording terminal; failures injected at start and at end |
+| [P3] Require a new thinking frame after the held tool ends | Accepted: searched after the tool's frame. The time growing on the wire is left to the unit check |
+| [P3] Normalize headline whitespace before truncating tool input | Accepted: normalised once in the tool, which returns the headline as set |
+| [P3] Attribute callback failures to their originating turn | Accepted in part: sink failures are counted too; the count stays process-wide and the log says it is not per turn |
+| [P3] Keep the unit checks independent of the Hermes checkout | Accepted: the catalog is set in `checks/e2e/conftest.py`; the unit label check uses its own catalog |
+
+### Disputed
+
+[P2] Make the isolation check send an observable stale event, the part asking to stage an automatic resume, a cron run, a nested queued follow-up and two independently loaded plugin profiles. Each reaches the preview only through the token: a cron run and an automatic resume run in a context no `on_processing_start` of an admitted event bound (the no-context and internal-event cases are tested), a nested follow-up is a synthetic or a human follow-up (both tested), and another profile's copy of this plugin has its own ContextVar and registry, so it has no way to name this one's token. Staging them needs a gateway with a second profile or a scheduler run for each, for rules that already hold by construction. Reopens if a live run shows a status in a chat or turn it does not belong to.
