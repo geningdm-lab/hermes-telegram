@@ -121,16 +121,18 @@ def registration_kwargs() -> dict[str, Any]:
 
 
 def register(ctx: Any) -> None:
-    """Plugin entry point, called by the Hermes plugin system: the platform, the agent's tools, the subagent
-    cards' hooks and texts (docs/subagent-card.md), and
-    ``hermes telegram`` (the Business inbox's read contract, docs/business-inbox.md). Hermes imports a deferred
-    platform for a CLI command only when the command is named as the platform (``hermes_cli/main.py:2577``)."""
-    from . import inbox_cli
+    """Plugin entry point, called by the Hermes plugin system: the platform, the agent's tools, the middleware
+    and hooks the preview's live status reads (docs/design-status.md), the subagent cards' hooks and texts
+    (docs/subagent-card.md), and ``hermes telegram`` (the Business inbox's read contract, docs/business-inbox.md).
+    Hermes imports a deferred platform for a CLI command only when the command is named as the platform
+    (``hermes_cli/main.py:2577``)."""
+    from . import inbox_cli, status
     from .cards import register_card_hooks
     from .tools import register_tools
 
     ctx.register_platform(**registration_kwargs())
     register_tools(ctx)
+    status.register(ctx)
     register_card_hooks(ctx)
     ctx.register_cli_command("telegram", "Telegram adapter commands: the Business inbox", inbox_cli.setup,
                              inbox_cli.run, description="hermes telegram inbox {status,chats,changes,window,purge}")

@@ -51,6 +51,9 @@ class _Ctx:
     def register_cli_command(self, name: str, *args: Any, **kwargs: Any) -> None:
         self.cli_commands = [*getattr(self, "cli_commands", []), name]
 
+    def register_middleware(self, kind: str, callback: Any) -> None:
+        self.middleware = [*getattr(self, "middleware", []), kind]
+
     def register_hook(self, name: str, callback: Any, **kwargs: Any) -> None:
         self.hooks = {**getattr(self, "hooks", {}), name: callback}
 
@@ -193,11 +196,23 @@ def test_the_plugin_registers_its_agent_tools_in_the_telegram_toolset():
     assert all(t["is_async"] for t in ctx.tools.values())
 
 
+def test_the_plugin_registers_what_the_live_status_reads():
+    # docs/design-status.md: the gateway checks show the middleware and the approval hooks at work, not the API
+    # hooks, whose effect a gateway at the pin cannot stage (test_status_gateway.py); a dropped registration shows
+    # here.
+    ctx = _Ctx()
+    register(ctx)
+    assert ctx.middleware == ["tool_execution"]
+    assert sorted(h for h in ctx.hooks if not h.startswith("subagent_")) == ["api_request_error", "on_human_input_request", "on_human_input_resolved",
+                                 "post_api_request", "pre_api_request"]
+
+
 def test_the_plugin_registers_the_subagent_card_hooks_and_their_texts():
     # Without these names Hermes never tells the plugin about a subagent (docs/subagent-card.md).
     from hermes_telegram.cards import on_subagent_start, on_subagent_stop
 
     ctx = _Ctx()
     register(ctx)
-    assert ctx.hooks == {"subagent_start": on_subagent_start, "subagent_stop": on_subagent_stop}
+    assert {h: c for h, c in ctx.hooks.items() if h.startswith("subagent_")} == \
+        {"subagent_start": on_subagent_start, "subagent_stop": on_subagent_stop}
     assert sorted(ctx.locales) == ["en", "ru"]
