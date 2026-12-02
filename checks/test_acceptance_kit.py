@@ -459,3 +459,56 @@ async def test_the_status_rows_pass_a_dry_run_on_a_synthetic_record(monkeypatch,
 
     leaked = await run_rows(*world(final_s9="S9 done\n\nПоказать точку"), ("S9",))
     assert [what for what, ok, _ in leaked[0].checks if not ok] == ["S13: one answer, and no message carries the plan"]
+
+
+def _card_message(message_id: int, text: str) -> dict:
+    """A card as Telegram stores a rich message: its paragraphs as blocks (core.telegram.org, RichBlock)."""
+    return {"message_id": message_id, "date": 0, "chat": _CHAT,
+            "rich_message": {"blocks": [{"type": "paragraph", "text": {"type": "plain", "text": text}}]}}
+
+
+def test_the_card_rows_follow_each_card_through_its_edits_pins_and_pin_lines() -> None:
+    # Rows C1 to C11 read a card's states from Telegram's answers. Bugs: an edit of another message counted for the
+    # card; the status words read with their activity; the owner's pin taken for the bot's pin line.
+    from acceptance.recorder import Call, Update
+
+    task = "Run `sleep 30` in the terminal, then reply `C1 alpha done`."
+    calls = [
+        Call(1.0, "sendRichMessage", {"reply_parameters": {"message_id": 5}}, True,
+             _card_message(900, f"{task}\nwaiting to start")),
+        Call(2.0, "pinChatMessage", {"message_id": 900, "disable_notification": True}, True, True),
+        Call(3.0, "editMessageText", {"message_id": 900, "reply_markup": {"inline_keyboard": [[
+            {"text": "Stop", "callback_data": "ts:tok"}]]}}, True,
+             _card_message(900, f"{task}\nworking: 2 tool calls, last: terminal")),
+        Call(4.0, "editMessageText", {"message_id": 901}, True, _card_message(901, "another message\ndone")),
+        Call(5.0, "editMessageText", {"message_id": 900, "reply_markup": {"inline_keyboard": []}}, True,
+             _card_message(900, f"{task}\ndone\nSubagent id: sa-0-1234abcd")),
+        Call(6.0, "unpinChatMessage", {"message_id": 900}, True, True),
+    ]
+    (card,) = rows.cards_seen(calls, "C1 alpha")
+    assert card.states == ["waiting to start", "working", "done"]
+    assert (len(card.pins), len(card.unpins), card.subagent_id) == (1, 1, "sa-0-1234abcd")
+    assert card.stop_buttons() == ["ts:tok"]
+    bot_line = Update(7.0, {"update_id": 1, "message": {"message_id": 950, "from": {"id": 1, "is_bot": True},
+                                                        "pinned_message": {"message_id": 900}}})
+    owners_pin = Update(8.0, {"update_id": 2, "message": {"message_id": 951, "from": {"id": 42, "is_bot": False},
+                                                          "pinned_message": {"message_id": 900}}})
+    assert rows.pin_lines([bot_line, owners_pin], {900}) == [950]
+
+
+def test_a_row_restarts_the_gateway_with_its_settings_and_the_next_start_restores_the_homes(tmp_path: Path,
+                                                                                              monkeypatch) -> None:
+    # Rows C4 and C8. Bug: the inline delegation or the Russian language left on for every later row.
+    from ruamel.yaml import YAML
+
+    from acceptance import home
+
+    monkeypatch.setattr(home, "HOME", tmp_path / "hermes")
+    home.prepare(42, provider="anthropic", model="m", api="http://127.0.0.1:1", playbook="# p")
+    home.write_config({"delegation": {"gateway_mode": "inline"}, "display": {"language": "ru"}})
+    changed = YAML().load((tmp_path / "hermes" / "config.yaml").read_text())
+    assert changed["delegation"] == {"gateway_mode": "inline"}
+    assert changed["display"] == {"suppress_warning_notifications": True, "language": "ru"}  # merged, not replaced
+    home.write_config()
+    restored = YAML().load((tmp_path / "hermes" / "config.yaml").read_text())
+    assert "delegation" not in restored and restored["display"] == {"suppress_warning_notifications": True}

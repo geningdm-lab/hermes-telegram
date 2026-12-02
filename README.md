@@ -12,7 +12,7 @@ A second feature, the Business inbox, has its own design in [docs/business-inbox
 
 A third, the preview's live status and plan, has its design in [docs/design-status.md](docs/design-status.md): the status line follows what the agent is doing without the agent calling a tool, and shows the agent's task list. Slice 1 is built (`hermes_telegram/status.py`) and its live acceptance, slice 2, passed on `vtadevbot` after the fixes it led to; a failure with a plan on screen is not yet run live.
 
-A fourth feature, subagent cards, is designed in [docs/subagent-card.md](docs/subagent-card.md): one card per subagent Lumi starts, kept up to date from Hermes' delegation hooks and pinned while that subagent works. Both slices are built, the cards with their pins and the Stop button; their live run is pending.
+A fourth feature, subagent cards, is designed in [docs/subagent-card.md](docs/subagent-card.md): one card per subagent Lumi starts, kept up to date from Hermes' delegation hooks and pinned while that subagent works. Both slices are built, the cards with their pins and the Stop button; rows C1 to C11 of their live run are in `acceptance/`, waiting for a run.
 
 ## Layout
 

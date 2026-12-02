@@ -1167,3 +1167,323 @@ async def row_bl(run: Run) -> None:
     # An answer is a finding, not a pass or a fail: that no link works is a result too.
     run.check("the link experiment ran on every candidate", len(outcomes) == len(candidates), "; ".join(outcomes))
     await run.pause("Last: Settings > Telegram Business > Chatbots, remove vtadevbot. The next run adds it again.")
+
+
+# --- subagent cards: rows C1 to C11 (docs/subagent-card.md) ---------------------------------------------------
+#
+# The acceptance agent delegates with delegate_task; its subagents run `sleep` in the terminal so that each card is
+# seen working. A card's first line is its task (docs/subagent-card.md, the card's text), so a row finds its cards by
+# a marker in the task. Telegram's answer to each send and edit is the card as it stood, so the record holds every
+# state the owner saw.
+
+CARD_REFRESH = 10  # hermes_telegram/cards.py REFRESH_SECS: a working card's Stop shows after one refresh
+
+
+def _child(seconds: int, marker: str) -> str:
+    return f"Run `sleep {seconds}` in the terminal, then reply `{marker}`."
+
+
+def _delegate(*goals: str) -> str:
+    tasks = [{"goal": g} for g in goals]
+    return f"Call delegate_task with tasks {json.dumps(tasks)}"
+
+
+@dataclass
+class CardSeen:
+    """One card as the record shows it: its message, each text Telegram showed after a send or an edit (with the
+    keyboard asked for), and its pins and unpins."""
+
+    message_id: int
+    sent: Call
+    message: dict[str, Any]
+    shown: list[tuple[float, str, Any]] = field(default_factory=list)
+    pins: list[Call] = field(default_factory=list)
+    unpins: list[Call] = field(default_factory=list)
+
+    @property
+    def task(self) -> str:
+        return (shown(self.message).splitlines() or [""])[0]
+
+    @property
+    def states(self) -> list[str]:
+        return [card_state(text) for _, text, _ in self.shown]
+
+    @property
+    def last(self) -> str:
+        return self.states[-1] if self.shown else ""
+
+    @property
+    def subagent_id(self) -> str:
+        found = re.search(r"(?:Subagent id|id сабагента): (\S+)", self.shown[-1][1] if self.shown else "")
+        return found.group(1) if found else ""
+
+    def stop_buttons(self) -> list[str]:
+        return [b.get("callback_data", "") for _, _, markup in self.shown
+                for row_ in (markup or {}).get("inline_keyboard") or () for b in row_
+                if str(b.get("callback_data", "")).startswith("ts:")]
+
+
+def card_state(text: str) -> str:
+    """The state a card's second line names, without what follows a colon."""
+    lines = text.splitlines()
+    return lines[1].split(":")[0].strip() if len(lines) > 1 else ""
+
+
+def cards_seen(calls: list[Call], marker: str) -> list[CardSeen]:
+    """The cards whose task holds ``marker``, in the order they were sent, with what happened to each."""
+    cards = [CardSeen(int(m["message_id"]), c, m, [(c.at, shown(m), c.params.get("reply_markup"))])
+             for c, m in messages(calls) if marker in (shown(m).splitlines() or [""])[0]]
+    by_id = {card.message_id: card for card in cards}
+    for call in calls:
+        card = by_id.get(int(call.params.get("message_id") or 0)) if call.ok else None
+        if card is None:
+            continue
+        if call.method == "editMessageText" and isinstance(call.result, dict):
+            card.shown.append((call.at, shown(call.result), call.params.get("reply_markup")))
+        elif call.method == "pinChatMessage":
+            card.pins.append(call)
+        elif call.method == "unpinChatMessage":
+            card.unpins.append(call)
+    return cards
+
+
+def pin_lines(updates: list[Update], card_ids: set[int]) -> list[int]:
+    """The service messages Telegram added for the bot's pins of these cards."""
+    return [int(u.body["message_id"]) for u in updates if u.kind == "message"
+            and (u.body.get("pinned_message") or {}).get("message_id") in card_ids
+            and (u.body.get("from") or {}).get("is_bot")]
+
+
+def _final(card: Optional[CardSeen]) -> bool:
+    return card is not None and card.last in {"done", "failed", "stopped", "stalled", "never started",
+                                             "ended, outcome unknown", "готово", "ошибка", "остановлен", "завис",
+                                             "не запустился", "закончил, итог неизвестен"}
+
+
+async def _cards_until(run: Run, since: float, markers: list[str], done: Callable[[list[CardSeen]], bool], *,
+                       timeout: float, what: str) -> list[CardSeen]:
+    def found() -> Optional[list[CardSeen]]:
+        calls = run.rec.sent(since)
+        cards = [next(iter(cards_seen(calls, m)), None) for m in markers]
+        return cards if all(cards) and done(cards) else None  # type: ignore[arg-type]
+    return await run.rec.wait_for(found, timeout=timeout, what=what)
+
+
+def _check_pin_lines(run: Run, since: float, cards: list[CardSeen]) -> None:
+    lines = pin_lines(run.rec.delivered(since), {c.message_id for c in cards})
+    gone = deleted(run.rec.sent(since))
+    run.check("C3: Telegram added a line to the chat for each card's pin", len(lines) == len(cards), lines)
+    kept = [n for n in lines if n not in gone]
+    if kept:
+        run.note(f"C3: Telegram did not let the bot delete {len(kept)} pin line(s): they stay in the chat")
+    else:
+        run.check("C3: the bot deleted every pin line", bool(lines))
+
+
+@row("C1", "One card per subagent, a reply to the owner's message, pinned while it runs", c1=(
+    f"1. {_delegate(_child(30, 'C1 alpha done'), _child(45, 'C1 beta done'))}.\n2. Reply `C1 started`.\n"
+    "When the results of these subagents come back to you, reply `C1 results`."))
+async def row_c1(run: Run) -> None:
+    since = time.time()
+    await run.pause("C3: pin one of your own messages in this chat (press and hold it, Pin), so the run can see the "
+                    "cards leave it pinned; then press Enter.")
+    own = [u for u in run.rec.delivered(since, "message") if run._owners(u) and u.body.get("pinned_message")]
+    owners_pin = int(own[-1].body["pinned_message"]["message_id"]) if own else None
+    if owners_pin is None:
+        run.note("C3: Telegram told the bot nothing of the owner's own pin")
+    asked = await run.send("c1")
+    await run.reply(asked.at, "C1 started", quiet=0)
+    answered = time.time()
+    cards = await _cards_until(run, asked.at, ["C1 alpha", "C1 beta"], lambda cs: all(c.pins for c in cs),
+                               timeout=120, what="two cards, pinned")
+    details_since = time.time()
+    await run.pause("C6: on iOS, open a card's Details, watch it for 15 s while the card updates, and close it; "
+                    "then press Enter.")
+    run.check("C6: opening and closing Details sent the bot nothing",
+              not [u for u in run.rec.delivered(details_since) if run._owners(u)])
+    run.note("C6: an edit of the card " + ("left the open Details open" if await run.ask(
+        "Did the Details stay open while the card changed?") else "closed the open Details"))
+    run.note("C1: the pinned bar shows "
+             + ("the card's task line" if await run.ask("Does the pinned bar at the top show a card's task line?")
+                else "something else than the task line"))
+    cards = await _cards_until(run, asked.at, ["C1 alpha", "C1 beta"], lambda cs: all(_final(c) for c in cs),
+                               timeout=240, what="both cards final")
+    calls = run.rec.sent(asked.at)
+    for card in cards:
+        name = "alpha" if "alpha" in card.task else "beta"
+        reply = card.sent.params.get("reply_parameters") or {}
+        run.check(f"C1: the {name} card replies to the owner's c1", reply.get("message_id") == asked.body["message_id"],
+                  reply)
+        run.check(f"C1: the {name} card's first line is its task", f"C1 {name} done" in card.task, card.task)
+        run.check(f"C1: the {name} card was shown working", "working" in card.states, card.states)
+        run.check(f"C2: the {name} card ended done", card.last == "done", card.states)
+        run.check(f"C2: the {name} card changed after Lumi's answer", any(at > answered for at, _, _ in card.shown[1:]))
+        run.check(f"C3: the {name} card was pinned silently", card.pins and all(str(p.params.get("disable_notification")).lower()
+                                                                    == "true" for p in card.pins), card.pins)
+        run.check(f"C3: the {name} card was unpinned by its own id", bool(card.unpins))
+    run.check("C1: one message per card, nothing else of the cards", len(cards_seen(calls, "C1 ")) == 2)
+    _check_pin_lines(run, asked.at, cards)
+    run.check("C3: the owner's own pin was never unpinned (no unpin without a message id, none of it)",
+              not [c for c in calls if c.method in ("unpinChatMessage", "unpinAllChatMessages")
+                   and int(c.params.get("message_id") or 0) in {0, owners_pin or 0}])
+    await run.reply(asked.at, "C1 results", quiet=5)
+    await run.compare(asked.at, "Row C1: two cards under your c1, pinned while they ran, then done and unpinned, "
+                                "and your own pinned message still pinned?")
+
+
+@row("C7", "A reply to a card reaches Lumi with the card and its subagent id", c7=(
+    "When the owner replies to a message with `c7`, reply `C7 ` followed by the subagent id that the quoted message "
+    "names, and nothing else."))
+async def row_c7(run: Run) -> None:
+    card = next(iter(cards_seen(run.rec.sent(0), "C1 beta")), None)
+    if card is None:
+        raise RuntimeError("Row C7 replies to a card of row C1: run C1 first.")
+    since = time.time()
+    asked = await run.expect("message", "reply to the card of «C1 beta done» (swipe it left) with:  c7", since,
+                             match=lambda u: (u.body.get("reply_to_message") or {}).get("message_id") == card.message_id)
+    sent = await run.reply(asked.at, "C7 ", quiet=5)
+    said = [shown(m) for _, m in sent if "C7 " in shown(m)]
+    heard = [t for t in incoming(run.owner_id, asked.at - 1) if "c7" in t.lower()]
+    run.check("C7: Lumi's turn got the card's text with its subagent id",
+              card.subagent_id and any(card.subagent_id in t for t in heard), (card.subagent_id, heard[-1:]))
+    run.check("C7: Lumi named that id", card.subagent_id and any(card.subagent_id in t for t in said), said)
+
+
+@row("C4", "In a turn that waits for its subagents, the cards work and the preview stays", c4=(
+    f"1. Call delegate_task with goal \"{_child(25, 'C4 child done')}\".\n2. Reply `C4 done`."))
+async def row_c4(run: Run) -> None:
+    run.say("    Restarting the gateway with delegation.gateway_mode inline...")
+    await asyncio.to_thread(run.gateway.start, config={"delegation": {"gateway_mode": "inline"}})
+    try:
+        asked = await run.send("c4")
+        sent, _ = await _after_final(run, asked.at, "C4 done")
+        calls = run.rec.sent(asked.at)
+        (card,) = cards_seen(calls, "C4 child") or [None]
+        run.check("C4: a card for the subagent", card is not None)
+        if card is None:
+            return
+        final = next((c for c, m in sent if "C4 done" in shown(m)), None)
+        drafts_after = [f for f in frames(calls) if card.sent.at < f.at < (final.at if final else time.time())]
+        run.check("C4: the preview went on after the card was sent", bool(drafts_after), len(drafts_after))
+        run.check("C4: the card was pinned, ended done and unpinned", card.pins and card.last == "done" and card.unpins,
+                  card.states)
+        await run.compare(asked.at, "Row C4: while the turn waited, did the preview stay under the card?")
+    finally:
+        run.say("    Restarting the gateway normally...")
+        await asyncio.to_thread(run.gateway.start)
+
+
+@row("C5", "A gateway restart while a subagent runs leaves its card final and unpinned", c5=(
+    f"1. Call delegate_task with goal \"{_child(150, 'C5 child done')}\".\n2. Reply `C5 started`."))
+async def row_c5(run: Run) -> None:
+    asked = await run.send("c5")
+    await run.reply(asked.at, "C5 started", quiet=0)
+    (card,) = await _cards_until(run, asked.at, ["C5 child"], lambda cs: bool(cs[0].pins), timeout=120,
+                                 what="the card, pinned")
+    run.say("    Restarting the gateway while the subagent runs...")
+    restarted = time.time()
+    await asyncio.to_thread(run.gateway.start)
+    (card,) = await _cards_until(run, asked.at, ["C5 child"],
+                                 lambda cs: any(at > restarted and card_state(t) in ("stopped", "never started")
+                                                for at, t, _ in cs[0].shown) and len(cs[0].unpins) >= 1,
+                                 timeout=120, what="the card settled and unpinned after the restart")
+    run.check("C5: after the restart the card was settled", True, card.states)
+    if len(card.pins) > 1:
+        run.note("C5: Hermes resumed the subagent after the restart; it ran again on the same card")
+        (card,) = await _cards_until(run, asked.at, ["C5 child"], lambda cs: _final(cs[0]) and
+                                     len(cs[0].unpins) >= len(cs[0].pins), timeout=300,
+                                     what="the resumed run final and unpinned")
+    run.check("C5: one card only", len(cards_seen(run.rec.sent(asked.at), "C5 child")) == 1)
+    run.check("C5: not left pinned", len(card.unpins) >= len(card.pins), (len(card.pins), len(card.unpins)))
+    await run.compare(asked.at, "Row C5: is the card no longer pinned, and does it say how it ended?")
+
+
+@row("C8", "The card speaks the profile's language", c8=(
+    f"1. Call delegate_task with goal \"{_child(15, 'C8 child done')}\".\n2. Reply `C8 done`."))
+async def row_c8(run: Run) -> None:
+    run.say("    Restarting the gateway with display.language ru...")
+    await asyncio.to_thread(run.gateway.start, config={"display": {"language": "ru"}})
+    try:
+        asked = await run.send("c8")
+        (card,) = await _cards_until(run, asked.at, ["C8 child"], lambda cs: _final(cs[0]), timeout=180,
+                                     what="the card final")
+        run.check("C8: the card's words are Russian", card.last == "готово" and "работает" in card.states, card.states)
+        await run.compare(asked.at, "Row C8: is the card in Russian?")
+    finally:
+        run.say("    Restarting the gateway normally...")
+        await asyncio.to_thread(run.gateway.start)
+
+
+@row("C9", "In the turn with the results, a new subagent gets a card, a continued one runs on its own", c9=(
+    f"1. Call delegate_task with goal \"{_child(15, 'C9 first done')}\".\n2. Reply `C9 started`.\n"
+    "When the result of that subagent comes back to you: 1. Call delegate_task with action list to find its "
+    "subagent_id. 2. Call delegate_task with action continue, that subagent_id, and message "
+    f"\"{_child(20, 'C9 again done')}\". 3. Call delegate_task with goal \"{_child(20, 'C9 second done')}\". "
+    "4. Reply `C9 continued`."))
+async def row_c9(run: Run) -> None:
+    asked = await run.send("c9")
+    await run.reply(asked.at, "C9 continued", timeout=300, quiet=0)
+    first, second = await _cards_until(
+        run, asked.at, ["C9 first", "C9 second"],
+        lambda cs: len(cs[0].pins) >= 2 and _final(cs[0]) and _final(cs[1]) and cs[0].states.count("working") >= 1,
+        timeout=300, what="the first card run again and both final")
+    run.check("C9: the continued subagent kept its one card", len(cards_seen(run.rec.sent(asked.at), "C9 first")) == 1)
+    run.check("C9: its card was pinned again for the second run", len(first.pins) >= 2, len(first.pins))
+    run.check("C9: it shows the second run", "Run 2" in first.shown[-1][1], first.shown[-1][1][-200:])
+    run.check("C9: the new subagent got its own card, replying to nothing",
+              not second.sent.params.get("reply_parameters"), second.sent.params.get("reply_parameters"))
+    await run.compare(asked.at, "Row C9: did the first card come back to work, and a second card appear?")
+
+
+@row("C10", "Stop on one card stops that subagent only", c10=(
+    f"1. {_delegate(_child(150, 'C10 long done'), _child(40, 'C10 short done'))}.\n2. Reply `C10 started`.\n"
+    "When the results of these subagents come back to you, reply `C10 results`."))
+async def row_c10(run: Run) -> None:
+    asked = await run.send("c10")
+    await run.reply(asked.at, "C10 started", quiet=0)
+    (long_card,) = await _cards_until(run, asked.at, ["C10 long"], lambda cs: bool(cs[0].stop_buttons()),
+                                      timeout=120, what="the long card with its Stop button")
+    tap = await run.expect("callback_query", "on the card of «C10 long done», tap Stop once.", asked.at,
+                           match=lambda u: str(u.body.get("data", "")).startswith("ts:")
+                           and (u.body.get("message") or {}).get("message_id") == long_card.message_id)
+    long_card, short_card = await _cards_until(run, asked.at, ["C10 long", "C10 short"],
+                                               lambda cs: all(_final(c) for c in cs), timeout=240,
+                                               what="both cards final")
+    answers = [c.params.get("text") for c in run.rec.sent(tap.at, {"answerCallbackQuery"})
+               if c.params.get("callback_query_id") == tap.body.get("id")]
+    run.check("C10: the tap was answered Stopping", answers == ["Stopping"], answers)
+    run.check("C10: the card showed stopping, then stopped", "stopping" in long_card.states
+              and long_card.last == "stopped", long_card.states)
+    run.check("C10: the other subagent finished", short_card.last == "done", short_card.states)
+    run.check("C10: both unpinned", long_card.unpins and short_card.unpins)
+    await run.reply(asked.at, "C10 results", quiet=5)
+    heard = incoming(run.owner_id, tap.at)
+    run.check("C10: Lumi got the stopped subagent's result as interrupted", any("interrupted" in t for t in heard),
+              [t[:200] for t in heard][-2:])
+    await run.compare(asked.at, "Row C10: did Stop stop only the long one, and Lumi answer after both ended?")
+
+
+@row("C11", "A second tap on Stop changes nothing", c11=(
+    f"1. Call delegate_task with goal \"{_child(150, 'C11 child done')}\".\n2. Reply `C11 started`."))
+async def row_c11(run: Run) -> None:
+    asked = await run.send("c11")
+    await run.reply(asked.at, "C11 started", quiet=0)
+    (card,) = await _cards_until(run, asked.at, ["C11 child"], lambda cs: bool(cs[0].stop_buttons()), timeout=120,
+                                 what="the card with its Stop button")
+    first = await run.expect("callback_query", "on the card of «C11 child done», tap Stop twice, as fast as you can.",
+                             asked.at, match=lambda u: (u.body.get("message") or {}).get("message_id") == card.message_id)
+    await asyncio.sleep(8)
+    taps = [u for u in run.rec.delivered(first.at, "callback_query") if run._owners(u)
+            and (u.body.get("message") or {}).get("message_id") == card.message_id]
+    answers = {c.params.get("callback_query_id"): c.params.get("text")
+               for c in run.rec.sent(first.at, {"answerCallbackQuery"})}
+    run.check("C11: the first tap stops", answers.get(taps[0].body.get("id")) == "Stopping", answers)
+    if len(taps) > 1:
+        run.check("C11: the second tap changes nothing", answers.get(taps[1].body.get("id")) == "Already stopping",
+                  answers)
+    else:
+        run.note("C11: the button was gone before a second tap reached the bot")
+    (card,) = await _cards_until(run, asked.at, ["C11 child"], lambda cs: _final(cs[0]), timeout=240,
+                                 what="the card final")
+    run.check("C11: one interrupt only: the card ends stopped", card.last == "stopped", card.states)
+    await run.compare(asked.at, "Row C11: did the second tap say Already stopping, or was the button already gone?")
