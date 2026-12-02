@@ -546,3 +546,59 @@ Review: Codex `gpt-6.2-astra`, effort `high`, scope `branch:origin/status/1-live
 ### Disputed
 
 [P2] Prove S4 suppresses only the heartbeat, [P2] Exercise plan reads, rejected writes and clearing in S9, and [P2] Exercise approval and cron delivery with a plan visible, the parts asking for more live rows: a lookalike notice and a generic heartbeat beside the preview, a chat without a preview, a rejected write, a clear of a shown plan, and a cron report beside a plan. Each is plugin logic that does not depend on Telegram or iOS (which message is dropped, which result replaces the plan), and each is checked offline against the pinned Hermes, except the cron case, which the design now lists as checked nowhere. The live run is for what only Telegram and the owner's eyes can show. Reopens if the owner wants these on the live checklist, or if a live run shows one of them going wrong.
+
+## Subagent cards, slice 1
+
+Review: Codex `gpt-6.2-astra`, effort `high`, scope `branch:design/subagent-card` (`e927ea5`) at `3e4ee0e`, 2026-12-02 (docs/subagent-card.md). Twenty-three findings: twenty accepted and fixed, two accepted in part, one disputed. The tests named are in `checks/test_cards.py`, or `checks/e2e/test_subagent_cards.py` where marked e2e; each was checked against a mutation of its fix unless the row says otherwise.
+
+### Accepted and fixed
+
+Who sends and who acts:
+
+| Finding | Fix |
+|---|---|
+| [P1] The cards' task helper replaces the preview's `_spawn` | renamed `_card_task`; every previewed turn had failed with a `TypeError` (35 e2e checks); `test_a_card_sent_during_the_owners_previewed_turn_leaves_the_preview_working` |
+| [P1] A card can go through another profile's bot | a new card goes through the adapter that received the turn (the event source's `_transport_adapter_ref`), else the active profile's; a later start and every stop go to each adapter that keeps cards, and each acts only on its own; `test_a_new_card_goes_through_the_bot_that_received_the_turn_and_a_stop_reaches_its_card` |
+| [P1] Another bot's stored cards are reconciled with this bot | every card operation is limited to cards this bot sent (`_my_cards`, `_my_card`); `test_another_bots_cards_are_never_touched` (the mutation of one of the two guards is caught by the other) |
+| [P2] A subagent id alone routes a start to an old card | a start reaches an existing card only when the parent or the child session agrees (`Card.same_child`); `test_a_start_of_another_conversations_child_with_the_same_id_is_ignored` |
+| [P2] An automatic resume can create a card outside a turn | a new card needs a bound gateway turn (`_SESSION_TURN_EVENT`); `bound_turn_origin`, which the review pointed to, is `None` for the owner's own messages, so the event itself is read; `test_a_new_card_needs_a_bound_turn_of_a_telegram_private_chat` |
+
+Pins and Telegram:
+
+| Finding | Fix |
+|---|---|
+| [P1] A final card whose last edit was refused is never shown | the refresh runs while a card is active or Telegram does not show it as it is (`Card.needs_telegram`), and on connect; `test_a_flood_refusal_holds_the_chats_cards_and_the_final_card_still_arrives` |
+| [P1] An unpin Telegram did not answer counts as done | only a success or a definite refusal clears the pin; a flood wait, timeout or lost connection is asked again; `test_an_unpin_telegram_did_not_answer_is_asked_again` |
+| [P1] The message id and the pin exist only in memory while the pin is asked for | the sent card is kept before the pin, and the pin is recorded before it is asked for; `test_the_pin_is_recorded_before_telegram_answers_it` |
+| [P2] The chat's flood window is not observed | a refusal arms the harvested per-chat window (`_record_send_flood_cooldown`), checked before every card call; `send_single` now reports Telegram's `retry_after`; same flood test |
+| [P2] A definite rich refusal loses the card | the card is sent once as literal text; `test_a_card_telegram_refuses_as_rich_goes_as_literal_text` |
+| [P2] The plain card runs the task through the Markdown converter | a card that is not rich is sent and edited as literal text (`send_single(literal=True)`, `parse_mode=None`); same test, `test_a_card_that_is_not_rich_has_no_details_block_and_no_escapes` |
+| [P2] A deleted final card is lost on a continue in a turn | a run that started in a turn gets a new card when the old one is gone; outside a turn the card is forgotten; `test_a_deleted_card_whose_subagent_runs_again` |
+| [P2] An active or pinned card can be dropped from the store | only finished cards that Telegram shows as they are are dropped; `test_the_store_outlives_a_restart_and_drops_only_finished_cards_telegram_shows` |
+| [P2] A card the store failed to save stays in memory | the store is restored on a failed save; `test_a_card_the_store_could_not_save_is_not_kept` |
+| [P3] Expired pin receipts are never pruned | pruned whenever a pin is expected (`_expect_pin_line`); no test: memory only |
+
+States:
+
+| Finding | Fix |
+|---|---|
+| [P2] Under `delegation.independent_completions` a card finds no unit | the unit whose task is the card's among `<id>-n` (`_unit_of`); `test_a_card_finds_its_unit_under_independent_completions` |
+| [P2] A sibling that finished before its unit stalled shows as stalled | an ended subagent takes its own result as the unit recorded it, else `unknown`; `test_a_finished_subagent_keeps_the_outcome_its_stalled_unit_recorded` and a row of `test_the_registries_move_an_active_card`; the read of the stored result (`_finished_outcome`) is not run against a real ledger |
+| [P2] The id falls out of what Hermes keeps for a reply | the id comes before the full task and the card fits 1900 characters, so the existing reply path carries it (the review suggested a reply path of the cards' own); `test_a_long_task_leaves_the_id_in_what_hermes_keeps_for_a_reply` |
+| [P3] The card names the last tool as the current one | it says "last:"; `test_the_card_names_its_task_first_and_hides_the_details` |
+| [P3] The hint promises cards in groups | it names private chats; no test: prompt text |
+
+Found by the new e2e check, not by the review: escaping `[` and `(` with a backslash made `\[...\]` and `\(...\)`, which the rich path reads as LaTeX maths, so a task with brackets went as plain text (or as a formula). Only `]` is escaped now; `test_a_task_with_brackets_and_parentheses_still_goes_rich`, and the e2e check above.
+
+### Accepted in part
+
+| Finding | What was done, and what was not |
+|---|---|
+| [P1] A continued run is mistaken for a repeat, and its first unit's late stop ends it | a start for an `ended` card now starts the next run (`test_a_start_for_an_ended_card_is_its_next_run_and_a_repeat_changes_nothing`). Not done: telling the first unit's late stop from the new run's when the new run has already ended. `subagent_stop` carries no delegation, and `continue` keeps the child session, so nothing in the stop names its run. The card still ends and is unpinned, with the earlier run's outcome. Recorded as a known limit in docs/subagent-card.md. Reopen when Hermes adds a run or delegation id to `subagent_stop`. |
+| [P2] No gateway test of card delivery | e2e: `test_a_background_subagent_gets_a_card_that_follows_it_and_unpins_when_it_ends` drives `delegate_task` through a real gateway, the pinned Hermes and PTB against the stand-in. Not done at e2e: the inline mode with a preview (the adapter test above covers the two together) and a continue in the results' turn (adapter tests). |
+
+### Disputed
+
+| Finding | Evidence | What would reopen it |
+|---|---|---|
+| [P2] A child whose session rotates by compression loses its stop | Rotation happens only with `compression.in_place: false`; the default is `true` (hermes-agent@28ef6e4 `hermes_cli/config_defaults.py:672`), and homelab does not change it. With it off, the card ends `unknown` after two minutes and is unpinned: nothing stays pinned. Resolving the lineage needs the session database on every unmatched stop. | A profile that turns `compression.in_place` off. |

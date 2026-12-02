@@ -54,8 +54,11 @@ class _Ctx:
     def register_middleware(self, kind: str, callback: Any) -> None:
         self.middleware = [*getattr(self, "middleware", []), kind]
 
-    def register_hook(self, name: str, callback: Any) -> None:
-        self.hooks = [*getattr(self, "hooks", []), name]
+    def register_hook(self, name: str, callback: Any, **kwargs: Any) -> None:
+        self.hooks = {**getattr(self, "hooks", {}), name: callback}
+
+    def register_locale(self, lang: str, source: Any, **kwargs: Any) -> None:
+        self.locales = {**getattr(self, "locales", {}), lang: source}
 
 
 def _registered(register_fn) -> dict[str, Any]:
@@ -200,5 +203,16 @@ def test_the_plugin_registers_what_the_live_status_reads():
     ctx = _Ctx()
     register(ctx)
     assert ctx.middleware == ["tool_execution"]
-    assert sorted(ctx.hooks) == ["api_request_error", "on_human_input_request", "on_human_input_resolved",
+    assert sorted(h for h in ctx.hooks if not h.startswith("subagent_")) == ["api_request_error", "on_human_input_request", "on_human_input_resolved",
                                  "post_api_request", "pre_api_request"]
+
+
+def test_the_plugin_registers_the_subagent_card_hooks_and_their_texts():
+    # Without these names Hermes never tells the plugin about a subagent (docs/subagent-card.md).
+    from hermes_telegram.cards import on_subagent_start, on_subagent_stop
+
+    ctx = _Ctx()
+    register(ctx)
+    assert {h: c for h, c in ctx.hooks.items() if h.startswith("subagent_")} == \
+        {"subagent_start": on_subagent_start, "subagent_stop": on_subagent_stop}
+    assert sorted(ctx.locales) == ["en", "ru"]

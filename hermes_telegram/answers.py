@@ -170,6 +170,9 @@ class RichAnswersMixin:
         unsent = self._certainly_unsent(exc)
         result = SendResult(success=False, error=error, retryable=unsent)
         result.raw_response = {"ambiguous_delivery": not unsent and not self._is_bad_request_error(exc)}
+        wait = getattr(exc, "retry_after", None) if unsent else None  # a flood wait: Telegram says how long
+        if wait is not None:
+            result.retry_after = wait.total_seconds() if hasattr(wait, "total_seconds") else float(wait)
         return result
 
     def _rich_transient_result(self, exc: Exception, what: str, *, retry_after: Any = None) -> SendResult:

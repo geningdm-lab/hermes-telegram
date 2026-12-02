@@ -16,6 +16,7 @@ plugin changes goes into its own mixins, listed before the harvested ones so the
 - ``MessagesMixin`` (slice 6): the agent's own messages edited, deleted, pinned and unpinned.
 - ``BusinessInboxMixin`` (docs/business-inbox.md, slice 1): business updates kept in the inbox, never seen by
   any other handler.
+- ``SubagentCardsMixin`` (docs/subagent-card.md, slice 1): a pinned card per subagent Lumi starts.
 """
 
 from gateway.platforms.base import BasePlatformAdapter
@@ -23,6 +24,7 @@ from gateway.platforms.base import BasePlatformAdapter
 from .actions import ActionsMixin
 from .answers import RichAnswersMixin
 from .buttons import ButtonsMixin
+from .cards import SubagentCardsMixin
 from .files import FilesMixin
 from .harvested.adapter_access import AccessMixin
 from .harvested.adapter_core import CoreMixin
@@ -54,6 +56,7 @@ from .widgets import WidgetsMixin
 class HermesTelegramAdapter(
     # This plugin's behaviour.
     BusinessInboxMixin,
+    SubagentCardsMixin,
     MessagesMixin,
     ButtonsMixin,
     WidgetsMixin,
