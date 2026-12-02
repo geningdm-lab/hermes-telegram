@@ -58,7 +58,7 @@ INTENDED_OVERRIDES: dict[str, str] = {
     "_register_handlers": "BusinessInboxMixin",
     "_wire_plugin_handlers": "BusinessInboxMixin",  # keeps the business handler first after a late wire
     # Slice 4, hermes_telegram/buttons.py and actions.py.
-    "_handle_callback_query": "ButtonsMixin",
+    "_handle_callback_query": "SubagentCardsMixin",  # a card's Stop (subagent cards, slice 2), then slice 4's taps
     "_handle_sticker": "ActionsMixin",
     "_set_reaction": "ActionsMixin",  # the agent's reaction stays
     "_send_control_message": "ActionsMixin",  # prompts are bot messages too

@@ -67,3 +67,30 @@ def test_a_background_subagent_gets_a_card_that_follows_it_and_unpins_when_it_en
     assert str(pin.params.get("disable_notification")).lower() == "true"
     unpins = [c for c in standin.calls_of("unpinChatMessage") if str(c.params.get("message_id")) == message_id]
     assert unpins, "the card is unpinned by its own message id, never the chat's latest pin"
+
+
+def test_stop_on_a_card_stops_its_subagent(rig):
+    # Slice 2: the Stop button of a working card interrupts that subagent; Lumi gets an interrupted result.
+    from tests.e2e.core.platforms._helpers import wait_until
+
+    parent, child = "sc-stop", "sc-stop-child"
+    rig.director.script(child, _slow("Reading the long archive, page after page, " * 12))
+    rig.director.script(parent, tool_call(rig, "scs", "delegate_task",
+                                          {"goal": f"Read the archive [in:{child}]", "context": "none"}),
+                        C.answer("A-sc-stop", "started"))
+    inbound = rig.drv.dm(f"read the archive [in:{parent}]")
+    C.wait_reply(rig, inbound.chat_id, "A-sc-stop")
+    stop = C._button(rig, inbound.chat_id, r"^Stop$")  # shown once the refresh sees the subagent working
+    rig.drv.click(inbound.chat_id, stop)
+    message_id = str(stop["message_id"])
+    standin = rig.drv.standin
+
+    def stopped() -> bool:
+        edits = [c for c in standin.calls_of("editMessageText")
+                 if not c.faulted and str(c.params.get("message_id")) == message_id]
+        return bool(edits) and _markdown(edits[-1]).splitlines()[1] == "stopped" \
+            and (str(inbound.chat_id), message_id) not in standin.pinned
+
+    wait_until(stopped, "the card shows stopped and is unpinned", timeout=120, on_timeout=rig.ctx)
+    answers = [c.params.get("text") for c in rig.drv.callback_answers()]
+    assert "Stopping" in answers

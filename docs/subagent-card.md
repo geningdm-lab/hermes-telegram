@@ -1,6 +1,6 @@
 # Design: subagent cards
 
-Status: design for owner review (PR #19), every question answered; slice 1 built, its live run pending. Date: 2026-12-02. A feature of its own, next to the presentation design in [design.md](design.md) and the [Business inbox](business-inbox.md).
+Status: design for owner review (PR #19), every question answered; slices 1 and 2 built, their live run pending. Date: 2026-12-02. A feature of its own, next to the presentation design in [design.md](design.md) and the [Business inbox](business-inbox.md).
 
 ## Why
 
@@ -146,9 +146,10 @@ Cases this model decides:
 
 ### Stop (slice 2)
 
-- An active card has one Stop button. It uses the callback tokens of slice 4, bound to the card's message, topic and profile; a tap is admitted as any tap is (`_actor_admitted`), in private chats only.
-- Stop calls `interrupt_subagent` for the card's subagent when it is `working` and sets the card to `stopping`; the card is edited at once. Stop is not an event for the agent: no `[button]` message is sent. Lumi learns of it from the interrupted result, as Hermes delivers it.
-- A tap on a card that is not `working`, or a repeated tap, gets "already stopped" or "this subagent has finished" and changes nothing. There is no Stop for all subagents at once: `/stop` already stops the session's background work when no turn runs.
+- A card whose subagent is `working` has one Stop button; in any other state it has none, and every edit sets the keyboard. The button's callback data is `ts:<token>`, a random token kept on the card (slice 4's choices are `tb:`, so the two never meet; a tap that is not a card's goes on to slice 4's handler).
+- A tap is accepted in a private chat only, from a user the adapter admits as it would admit their text (`_actor_admitted`), and only on the card's own message in its own chat and topic: Telegram does not promise that a query's message holds a button with that data.
+- Stop calls `interrupt_subagent` for the card's subagent (`tools/delegate_tool_registry.py:133`) and sets the card to `stopping`; the card is edited at once, without the button. Stop is not an event for the agent: no `[button]` message is sent. Lumi learns of it from the interrupted result, as Hermes delivers it, and the card ends as `stopped`.
+- A tap while the card is `stopping` gets "Already stopping"; on a card whose subagent is not working, "This subagent has finished"; on another message, "This button has expired"; from a user the bot does not admit, "You cannot use these buttons." None of them changes anything. The answers are in the card's language. There is no Stop for all subagents at once: `/stop` already stops the session's background work when no turn runs.
 
 ### Coupling
 
