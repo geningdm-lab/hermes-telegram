@@ -1,6 +1,6 @@
 # Design: live status and plan in the preview
 
-Status: draft for owner review, the owner's questions answered; slice 1 built (`hermes_telegram/status.py`), its live acceptance not run. Date: 2026-12-02. A feature of its own, next to the presentation design in [design.md](design.md), whose turn preview (slice 3) it extends. Not a Prism attempt.
+Status: draft for owner review, the owner's questions answered; slice 1 built (`hermes_telegram/status.py`); slice 2 run live on `vtadevbot`, every row passing after the fixes it led to; the failure-after-plan scenario outstanding. Date: 2026-12-02. A feature of its own, next to the presentation design in [design.md](design.md), whose turn preview (slice 3) it extends. Not a Prism attempt.
 
 ## Why
 
@@ -23,7 +23,7 @@ The rules Lumi gave for the base layer are the starting point here, not owner re
 While a turn runs in a private chat, the preview shows:
 
 ```
-<tg-thinking>Проверяю доставку на твой адрес · Работаю с сайтом · 12 с</tg-thinking>
+<tg-thinking>Проверяю доставку на твой адрес<br>Работаю с сайтом · 12 с</tg-thinking>
 - [x] Найти письмо
 - [ ] **Проверить адрес**
 - [ ] Показать точку
@@ -34,7 +34,7 @@ While a turn runs in a private chat, the preview shows:
 - The line is in Russian, whatever language the Hermes profile runs in.
 - The live state (`Работаю с сайтом`) comes from the plugin: the tool running now, named by what it does, never by its arguments. Between tools it is the default, `Думаю...`. After a failed model request it says so, and while Hermes asks the model again it says that. While Hermes waits for an approval, it says that.
 - A state that has lasted 10 s or more shows how long (`12 с`, `3 мин 5 с`). This replaces Hermes' "still working" messages (`⏳ Работаю — 3 мин — receiving stream response`): while the preview is there, they are not sent.
-- The headline (`Проверяю доставку на твой адрес`) is what the agent set with `telegram_status`, kept until it sets another or the turn ends. Without one, the line is the live state alone.
+- The headline (`Проверяю доставку на твой адрес`) is what the agent set with `telegram_status`, on a line of its own above the live state (owner decision 11), kept until it sets another or the turn ends. Without one, the line is the live state alone.
 - The plan is three items of the agent's task list, once it wrote the list in this turn: the previous, the current (bold) and the next. Done items are checked, dropped ones struck through. A simple question has no plan and shows none. The whole plan is something the owner asks Lumi for.
 - When the final answer, a Stop or a failure ends the turn, the preview goes, and its status and plan with it, as today.
 
@@ -53,7 +53,7 @@ Offline means the checks in `checks/` against the pinned Hermes and PTB with Tel
 | S5 | A failed model request that Hermes reports (`api_request_error`) shows `Модель ответила ошибкой`; the next request Hermes sends in that turn, a retry, a credential rotation or a fallback alike, shows `Повторяю запрос к модели`; a request that succeeds clears both; a turn whose retries ran out ends as a failure, as today. A failure Hermes retries without reporting it (below) leaves `Думаю...` | Offline |
 | S6 | While Hermes waits for an approval in the turn, the line says `Жду подтверждения`, until the last open approval is settled; an approval decided without a person (smart approval) changes nothing | Offline, live |
 | S7 | A tool of a subagent is shown as the subagent's (`Агент: Ищу в интернете`) | Offline |
-| S8 | `telegram_status` sets the headline of its own turn's preview, on one line; the live state stays beside it and keeps changing; the headline lasts until the next call or the end of the turn | Offline, live |
+| S8 | `telegram_status` sets the headline of its own turn's preview, one line of text above the live state; the live state stays under it and keeps changing; the headline lasts until the next call or the end of the turn | Offline, live |
 | S9 | A successful `todo_list` write in the turn (`todos` a list) shows three items under the line, previous, current and next, and every later write updates them; a dropped item is struck through; a read (`todos` omitted or null), a rejected write, or a turn with no write shows no plan or leaves the shown one as it was; a write that leaves the list empty removes it | Offline, live |
 | S10 | A subagent's `todo_list` does not replace the plan of the turn | Offline |
 | S11 | Status and plan change only the preview of the admitted human turn that started them, a turn moved from the root DM into a new topic included. A later turn of the same chat, an automatic resume, a cron run, an internal event, and a profile whose own copy of the plugin runs the work change nothing. No message is sent and the cap is untouched | Offline |
@@ -128,7 +128,7 @@ The check depends on the name of a Hermes function, so slice 1 runs the real hea
 
 ### The headline
 
-`telegram_status(text)` keeps its schema and its guards. It now sets the headline of the preview of the turn that calls it, found through the token in the tool's own context, so a late call from a turn whose preview a queued follow-up replaced sets nothing. Every run of whitespace, newlines included, becomes one space before the 120-character cap, and the tool returns the headline as set. The line is `<headline> · <live state>`, or the live state alone, at most 200 characters. Its description and the hint say what it is for: what the work is for, in the user's terms ("Проверяю доставку на твой адрес"); the plugin already shows what is running.
+`telegram_status(text)` keeps its schema and its guards. It now sets the headline of the preview of the turn that calls it, found through the token in the tool's own context, so a late call from a turn whose preview a queued follow-up replaced sets nothing. Every run of whitespace, newlines included, becomes one space before the 120-character cap, and the tool returns the headline as set. The status is the headline, `<br>`, then the live state (owner decision 11), or the live state alone. Its description and the hint say what it is for: what the work is for, in the user's terms ("Проверяю доставку на твой адрес"); the plugin already shows what is running.
 
 ### The plan
 
@@ -149,7 +149,9 @@ Plan items and the headline are text the agent wrote for the user of this privat
 
 A change of state, headline or plan is shown by the next frame, at most one per second per preview, through one pending frame per preview; when a frame built after the latest change has already gone out (a stream frame, a refresh), the pending one is not sent. A frame shows the state as it is when it is built, so a tool that starts and ends between two frames may never be shown, and a plan written twice within a second shows its second version. A frame goes through the preview's existing fence (`showable` and its lock, `preview.py:214`, `:302`), so none lands after the final, after a Stop, or into a preview Telegram refused; a flood wait holds them all as today. Stream frames (`send_draft`) are unchanged and carry the current state.
 
-The line stays one line inside `<tg-thinking>`, because a line break there is not documented. The acceptance kit sends a separate two-line probe draft (S14); if iOS draws the break, the owner may choose two lines for headline and live state.
+Inside `<tg-thinking>` the headline and the live state are joined by `<br>`: in the live run iOS drew a `<br>` as a line break and a newline as a space (S14). A plain draft joins them with a newline.
+
+After any message of the bot during the turn, the preview comes back under a new draft id. In the live run iOS showed nothing under the bot's approval card while the preview came back with the draft id that card had ended (S6), and showed every draft that came with a new one. A new id replaces the old draft rather than adding one ("the draft is replaced without animation", sendRichMessageDraft). A stream frame under a draft id a message ended keeps the new one; a Stop on any of the turn's drafts stops it.
 
 ## Slices
 
@@ -158,6 +160,15 @@ Each slice is one pull request, reviewed by the owner.
 1. Live state, headline, plan and the heartbeat: S1 to S13, offline. `hermes_telegram/status.py`, changes to `preview.py`, `plugin.py` (the middleware and hooks), `tools.py` (the description of `telegram_status`), `hint.py`, the README's upgrade steps, and `checks/e2e/test_lifecycle.py` (row 6's check). The checks run Hermes' real middleware and hooks: through a gateway child with a fake model (a held tool, a deferred tool through `tool_call`, `todo_list` writes and reads, a heartbeat at a short interval, an approval), and in process for the cases a child cannot stage: calls ending out of order, a subagent, a queued follow-up, a turn moved into a new topic, an automatic resume, a cron run, two profiles each with the plugin, a failing middleware, a smart approval and two overlapping ones, a model error then a fallback, `todos` omitted, null, a list and rejected, and Stop and the final racing a pending frame.
    Built as planned, except: S5's effect is checked offline only, since a gateway at the pin retries the failures it can stage without `api_request_error` (above), and the five hooks' registration is checked instead (`checks/test_registration.py`); a deferred tool through `tool_call` is not held at the gateway, since Hermes unwraps it before the middleware sees it; two profiles each with the plugin, an automatic resume and a cron run are covered by the token rules (no token, another running event), not staged one by one.
 2. Live acceptance: rows S1, S3, S4, S6, S8, S9, S13 and S14 in the acceptance kit (`acceptance/`), rows 6 and 8 of design.md amended there, and a failure scenario that writes a plan before its model request fails. Run by the owner on `vtadevbot`. Findings are recorded here.
+   Live run 1, 2026-12-02, `vtadevbot`, the owner's iOS client, `claude-sonnet-5-5` (report outside Git, `acceptance-20261202-172816.md`):
+   - S4, S9 passed; the owner confirmed both on iOS, the plan drawn as a task list.
+   - S14: a newline inside `<tg-thinking>` showed as one line, a `<br>` as two. The owner chose two lines (decision 11).
+   - S6 failed. iOS showed no preview under the approval card, though the record has `Жду подтверждения` sent right after the card and again 1 s later, under the draft id the card had ended. Fixed: the preview comes back under a new draft id (Frames; `checks/e2e/test_preview.py`). The plan was missing from that preview too: the model passed `todos` as a JSON string, which Hermes coerces before the tool runs, and the middleware read the string as no write. Fixed: the middleware decides with Hermes' own `coerce_tool_args`.
+   - Row 6 failed one check of its own making: a 14 s sleep gives the time one frame, too few to see it grow; the row now sleeps 25 s. The rest passed, and the owner confirmed the recording.
+   - S13 failed one check of its own making: three hundred numbers streamed in about 15 s, the turn ended before the owner could tap Stop, and the owner sent `s13` again; the row counted the first turn's answer. The second turn's Stop kept Stopped and the partial answer without the plan. The row now streams a thousand numbers and checks only after the tap.
+   - Seen, not a check: while the model writes the answer, the line reads `Думаю...` with its time, frame by frame.
+   Live run 2, 2026-12-02, the same setup with those fixes (`acceptance-20261202-181338.md`): rows 6, S6 and S13 passed, and the owner confirmed each on iOS. Under the approval card the record has `Жду подтверждения` with the plan under a new draft id right after the card, and the owner saw it there; row 6's headline stood on its own line above `Выполняю`, whose time grew past 10 s.
+   Built as: row 6 amended (S1, S3, S8 and row 8), rows S4 (the gateway restarted with a 15 s heartbeat), S6 (with the plan under the approval prompt), S9 (with S13's final, and a read in a new turn), S13 (Stop while the answer grows under the plan) and S14 (two probe drafts the kit sends itself as the bot), and their dry run on a synthetic record (`checks/test_acceptance_kit.py`). Outstanding: the failure scenario. The kit's failure row breaks the model key before the turn starts, so no plan can be written first; a failure after the plan needs a fault in front of the model provider, which the kit does not have. Also not live: a rejected `todo_list` write and a write that clears a shown plan, both offline in `checks/e2e/test_status_preview.py`; and a cron report beside a plan, checked nowhere (slice 3's cron check runs without one).
 
 ## Decisions and open questions
 
@@ -172,6 +183,10 @@ Decided by the owner on this design, 2026-12-02:
 4. The line is in Russian ("Да тут хотелось бы видеть это на русском языке"). The plugin speaks Russian whatever the profile's language, so no profile setting changes; the default becomes `Думаю...`, amending row 6.
 5. The elapsed time is shown, and it replaces Hermes' "still working" messages: "важно что бы мы тогда убили бы вот эти временные сообщения в стилке "Recieving stream responce - 3m"".
 6. The plan shows three items, the previous, the current and the next, with dropped items struck through: "Перечеркнутые да, и я бы сказал бы что мы вообще показываем только 3 пункта, прошлый текущий и следующий. Захочу весь план увидеть явно запрошу его".
+
+Decided by the owner after the live run, 2026-12-02:
+
+11. The headline and the live state go on two lines, joined by `<br>` ("Две строки через <br>"), after S14 showed iOS drawing a `<br>` as a break and a newline as a space.
 
 Author's choices, open to the owner's review on the pull request:
 

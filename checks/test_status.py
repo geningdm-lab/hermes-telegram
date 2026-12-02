@@ -85,6 +85,9 @@ def test_the_line_shows_how_long_a_state_has_lasted_from_ten_seconds_on():
     state.apply(CallStarted(object(), "Ищу в интернете", False), 112.0)  # a new state starts its own clock
     assert state.line("", 115.0) == "Ищу в интернете"
     assert state.line("Проверяю доставку", 177.0) == "Проверяю доставку · Ищу в интернете · 1 мин 5 с"
+    # Owner decision 11: the headline on a line of its own, the live state and its time on the next.
+    assert state.lines("Проверяю доставку", 177.0) == ["Проверяю доставку", "Ищу в интернете · 1 мин 5 с"]
+    assert state.lines("", 177.0) == ["Ищу в интернете · 1 мин 5 с"]
 
 
 @pytest.mark.parametrize(("seconds", "shown"), [(59, "59 с"), (60, "1 мин"), (61, "1 мин 1 с"), (3600, "1 ч"),
@@ -97,11 +100,7 @@ def test_the_headline_is_one_line_and_a_long_one_is_cut_before_the_live_state():
     # S8: newlines would make the two-line frame that only the acceptance probe may send (S14).
     assert status.headline("Готовлю итог\n\n  по отчёту ") == "Готовлю итог по отчёту"
     assert len(status.headline("я" * 300)) == status.HEADLINE_MAX
-    state = LiveState(started_at=0.0)
-    for _ in range(40):  # a live state long enough to push the line past its cap
-        state.apply(CallStarted(object(), "Использую инструмент", True), 0.0)
-    line = state.line(status.headline("я" * 300), 100.0)
-    assert len(line) <= status.LINE_MAX and line.endswith("Агент: Использую инструмент и ещё 39 · 1 мин 40 с")
+
 
 
 def _items(*statuses: str) -> tuple[PlanItem, ...]:

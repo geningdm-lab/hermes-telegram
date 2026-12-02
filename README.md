@@ -10,7 +10,7 @@ This repository is the Claude Code counterpart of the Prism attempt in `geningdm
 
 A second feature, the Business inbox, has its own design in [docs/business-inbox.md](docs/business-inbox.md): a short-lived base of the owner's private chats, kept through Telegram Business and read with `hermes telegram inbox`. Slices 1 and 2, intake, storage and the read command, are built; slice 3's live acceptance rows are in `acceptance/`, waiting for a live run.
 
-A third, the preview's live status and plan, has its design in [docs/design-status.md](docs/design-status.md): the status line follows what the agent is doing without the agent calling a tool, and shows the agent's task list. Slice 1 is built (`hermes_telegram/status.py`); its live acceptance, slice 2, is not.
+A third, the preview's live status and plan, has its design in [docs/design-status.md](docs/design-status.md): the status line follows what the agent is doing without the agent calling a tool, and shows the agent's task list. Slice 1 is built (`hermes_telegram/status.py`) and its live acceptance, slice 2, passed on `vtadevbot` after the fixes it led to; a failure with a plan on screen is not yet run live.
 
 ## Layout
 

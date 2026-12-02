@@ -514,3 +514,35 @@ Review: Codex `gpt-6.2-astra`, effort `high`, scope `branch:origin/design/live-s
 ### Disputed
 
 [P2] Make the isolation check send an observable stale event, the part asking to stage an automatic resume, a cron run, a nested queued follow-up and two independently loaded plugin profiles. Each reaches the preview only through the token: a cron run and an automatic resume run in a context no `on_processing_start` of an admitted event bound (the no-context and internal-event cases are tested), a nested follow-up is a synthetic or a human follow-up (both tested), and another profile's copy of this plugin has its own ContextVar and registry, so it has no way to name this one's token. Staging them needs a gateway with a second profile or a scheduler run for each, for rules that already hold by construction. Reopens if a live run shows a status in a chat or turn it does not belong to.
+
+## Live status, slice 2 (acceptance kit), PR #22
+
+Review: Codex `gpt-6.2-astra`, effort `high`, scope `branch:origin/status/1-live-state` at `7aad1a4`, 2026-12-02 (the kit's rows 6, S4, S6, S9, S13, S14; no live run). Twenty findings; the fixes are in `012d691`. The dry run (`test_the_status_rows_pass_a_dry_run_on_a_synthetic_record`) failed on a deliberate break of the line reader and of S9's window.
+
+| Finding | Resolution |
+|---|---|
+| [P1] Use a kit-owned disposable target for the approval command | Accepted: S6 deletes `S6_TARGET`, made fresh under the state directory with a marker file; its removal is the check that the approval let the command run |
+| [P1] Give the S9 merge items their required content | Accepted: every item carries its content |
+| [P1] Persist the two S14 observations in the report | Accepted: `Result.findings`, rendered as `- finding:`; the report check covers it |
+| [P1] Run the failure-after-plan scenario before claiming slice coverage | Accepted in part: the design marks it outstanding instead of letting the offline race stand for it. Not built: a fault in front of the model provider |
+| [P2] Prove S4 suppresses only the heartbeat | Accepted in part: the heartbeat is matched by Hermes' template, not any ⏳. The lookalike notice, the generic phrase and a chat without a preview stay offline (`checks/e2e/test_status_preview.py`, `test_status_gateway.py`); see Disputed |
+| [P2] Require elapsed time to advance within the same tool state | Accepted: two frames of `Выполняю` whose time grows with the record's clock (within 3 s), in rows 6 and S4 |
+| [P2] Check the changing live state beside the headline | Accepted: `Читаю образцы · Выполняю` during the second run, and the headline on every frame after it |
+| [P2] Match the approval card and its allow-once callback | Accepted: the card with an `ea:once:` button, the tap with that data on that message |
+| [P2] Observe a resolved approval state rather than missing frames | Accepted: states compared without the time; the turn sleeps 12 s after the command, and a different line must follow the tap |
+| [P2] Settle an outstanding approval when S6 aborts | Accepted: on an early stop the owner is asked to tap Deny before the row fails |
+| [P2] Check the final against the plan that is actually on screen | Accepted: exactly one answer, and no item of either plan version in any message; the dry run fails on a final carrying one |
+| [P2] Remove the three-second blind spot after the final | Accepted: frames after the identified final's delivery, watched for 12 s, one refresh cycle |
+| [P2] Exercise plan reads, rejected writes and clearing in S9 | Accepted in part: `s9b` reads the kept list in a new turn, which must show nothing. The rejected write and the clear stay offline; see Disputed |
+| [P2] Recognize the documented plain-draft plan format | Accepted: both forms are read, and a plain plan is noted as a finding, iOS's rich drawing unobserved |
+| [P2] Stop a preview containing a known partial answer | Accepted: S13 stops while numbers stream under the plan; the partial answer must be kept once, without the plan |
+| [P2] Watch past the stopped turn's scheduled completion | Accepted: 60 s, and the agent's last step within 5 s, as row 9 |
+| [P2] Verify that the localized Stop acknowledgement persists | Accepted: the Stopped message must not be deleted. It is still found as `stopped` in any case, as row 9 does: the acceptance profile runs in English |
+| [P2] Exercise approval and cron delivery with a plan visible | Accepted for the approval (S6 writes a plan, the preview under the card must keep it). Cron beside a plan: see Disputed |
+| [P2] Distinguish an invisible probe from a one-line rendering | Accepted: no question when Telegram refuses a probe; the owner is asked whether it is visible first; a refused refresh is noted |
+| [P2] Drive the dry run with valid wire events and negative records | Accepted in part: frames from `status.plan_markdown`, the card's `ea:` buttons, the callback's data and message, a negative final; the probe runs through the proxy against a local server, the token kept out of the record. Records from a real gateway are not used: the gateway checks of slice 1 cover that path |
+| [P3] Preserve the normal gateway's inherited heartbeat interval | Accepted: an inherited `HERMES_AGENT_NOTIFY_INTERVAL` is left alone |
+
+### Disputed
+
+[P2] Prove S4 suppresses only the heartbeat, [P2] Exercise plan reads, rejected writes and clearing in S9, and [P2] Exercise approval and cron delivery with a plan visible, the parts asking for more live rows: a lookalike notice and a generic heartbeat beside the preview, a chat without a preview, a rejected write, a clear of a shown plan, and a cron report beside a plan. Each is plugin logic that does not depend on Telegram or iOS (which message is dropped, which result replaces the plan), and each is checked offline against the pinned Hermes, except the cron case, which the design now lists as checked nowhere. The live run is for what only Telegram and the owner's eyes can show. Reopens if the owner wants these on the live checklist, or if a live run shows one of them going wrong.

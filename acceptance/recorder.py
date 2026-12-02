@@ -215,6 +215,21 @@ class Recorder:
             await asyncio.sleep(0.5)
         raise TimeoutError(f"{what}: nothing within {timeout:.0f} s")
 
+    async def probe(self, method: str, params: dict[str, Any]) -> Call:
+        """A call the kit itself makes as the bot (an acceptance-only probe, docs/design-status.md S14), recorded
+        like the bot's own calls, the token left out."""
+        assert self._session is not None
+        at = time.time()
+        try:
+            async with self._session.post(f"{self.upstream}/bot{self._token}/{method}", json=params) as reply:
+                payload = await reply.json(content_type=None)
+        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+            payload = {"ok": False, "description": f"the probe could not reach Telegram: {type(exc).__name__}"}
+        call = Call(at, method, params, bool(payload.get("ok")), result=payload.get("result"),
+                    error=str(payload.get("description") or ""), done=time.time())
+        self._record_call(call)
+        return call
+
     async def download(self, file_id: str) -> bytes:
         """A file as Telegram serves it (getFile, at most 20 MB), outside the record."""
         assert self._session is not None

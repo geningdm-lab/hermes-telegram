@@ -36,7 +36,6 @@ from typing import Any, Optional
 
 DEFAULT_LINE = "Думаю..."
 HEADLINE_MAX = 120
-LINE_MAX = 200
 ITEM_MAX = 80
 SHOW_ELAPSED_AFTER = 10.0  # seconds a state lasts before the line shows how long
 
@@ -245,11 +244,16 @@ def tool_execution(*, tool_name: str = "", args: Any = None, next_call: Callable
 
 
 def _plan_written(args: Any, result: Any) -> Optional[PlanWritten]:
-    # A write is ``todos`` given as a list; omitted or null reads (tools/todo_tool.py todo_tool).
-    wrote = isinstance(args, dict) and isinstance(args.get("todos"), list)
-    if not wrote or not isinstance(result, str) or current() is None or _in_subagent():
+    # A write is ``todos`` given as a list; omitted or null reads (tools/todo_tool.py todo_tool). The middleware
+    # sees the arguments as the model wrote them; the tool sees them after Hermes' coercion, which turns a JSON
+    # string into the list (tools/arg_coercion.py, applied in agent/inline_tool_executors.py ``_coerced``). Seen in
+    # the live run of slice 2: a model passed ``todos`` as a string, and the write went unshown.
+    if not isinstance(args, dict) or not isinstance(result, str) or current() is None or _in_subagent():
         return None
-    return PlanWritten(result)
+    from tools.arg_coercion import coerce_tool_args
+
+    todos = coerce_tool_args("todo_list", dict(args)).get("todos")
+    return PlanWritten(result) if isinstance(todos, list) else None
 
 
 def on_pre_api_request(**_: Any) -> None:
@@ -373,18 +377,17 @@ class LiveState:
             return f"{text} и ещё {others}" if others else text
         return DEFAULT_LINE
 
-    def line(self, headline: str, now: float) -> str:
-        """The status line: the headline, the live state and, from 10 s on, how long that state has lasted."""
-        parts = [headline] if headline else []
-        parts.append(self.text)
+    def lines(self, headline: str, now: float) -> list[str]:
+        """The status: the agent's headline on a line of its own when there is one (owner decision 11), then the
+        live state and, from 10 s on, how long that state has lasted."""
+        live = self.text
         if now - self.since >= SHOW_ELAPSED_AFTER:
-            parts.append(elapsed(now - self.since))
-        line = " · ".join(parts)
-        if len(line) > LINE_MAX:
-            tail = " · ".join(parts[1:])
-            room = max(0, LINE_MAX - len(tail) - 4)
-            line = f"{headline[:room].rstrip()}… · {tail}" if headline else line[:LINE_MAX]
-        return line
+            live = f"{live} · {elapsed(now - self.since)}"
+        return [headline, live] if headline else [live]
+
+    def line(self, headline: str, now: float) -> str:
+        """The same on one line, for logs and tests."""
+        return " · ".join(self.lines(headline, now))
 
 
 def headline(text: str) -> str:

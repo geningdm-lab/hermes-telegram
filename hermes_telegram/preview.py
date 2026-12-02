@@ -79,6 +79,9 @@ class Preview:
     metadata: dict[str, Any]
     draft_id: int
     draft_ids: set[int] = field(default_factory=set)  # every draft this turn showed
+    # Drafts a message of the bot ended. iOS does not show a draft again under the bot's message when it keeps its
+    # id (the live run of docs/design-status.md, row S6), so the preview comes back under a new one.
+    consumed: set[int] = field(default_factory=set)
     headline: str = ""  # the agent's telegram_status
     state: statusline.LiveState = field(default_factory=lambda: statusline.LiveState(time.monotonic()))
     plan: tuple[statusline.PlanItem, ...] = ()  # the agent's todo_list, as last written in this turn
@@ -99,8 +102,8 @@ class Preview:
     tasks: set[asyncio.Task] = field(default_factory=set)
 
     @property
-    def line(self) -> str:
-        return self.state.line(self.headline, time.monotonic())
+    def lines(self) -> list[str]:
+        return self.state.lines(self.headline, time.monotonic())
 
     @property
     def live(self) -> bool:
@@ -123,10 +126,12 @@ def _key(chat_id: Any, thread_id: Any) -> tuple[str, Optional[str]]:
     return str(chat_id), (str(thread_id) if thread_id else None)
 
 
-def frame_markdown(status: str, body: str, plan: str = "") -> str:
-    """A frame: the status in a thinking block, the plan (a task list) right under it, then ``body``
+def frame_markdown(status: str | list[str], body: str, plan: str = "") -> str:
+    """A frame: the status in a thinking block, its lines joined by ``<br>`` (iOS draws that as a break and a
+    newline as a space: docs/design-status.md, row S14), the plan (a task list) right under it, then ``body``
     (prepared Markdown) when there is one."""
-    head = f"<tg-thinking>{html.escape(status, quote=False)}</tg-thinking>"
+    lines = [status] if isinstance(status, str) else status
+    head = f"<tg-thinking>{'<br>'.join(html.escape(line, quote=False) for line in lines)}</tg-thinking>"
     if plan:
         # A blank line first: in GFM the custom-tag HTML block runs until one, and would swallow the list.
         head = f"{head}\n\n{plan}"
@@ -252,7 +257,7 @@ class PreviewMixin:
             body = preview.unsent_markdown()
             kwargs = self._thread_kwargs_for_draft(preview.chat_id, preview.metadata)
             # The guards read everything the frame shows: the line and the plan are text too.
-            shown = "\n".join((preview.line, statusline.plan_markdown(preview.plan), body))
+            shown = "\n".join((*preview.lines, statusline.plan_markdown(preview.plan), body))
             outcome = REFUSED if self._rich_unsafe_here(shown) else await self._send_rich_frame(preview, body, kwargs)
             if outcome in (REFUSED, TRANSIENT):
                 # The plain frame is short text without markup: Telegram refusing that refuses drafts here
@@ -284,7 +289,7 @@ class PreviewMixin:
     async def _send_rich_frame(self, preview: Preview, body: str, kwargs: dict[str, Any]) -> str:
         from .harvested.adapter_module import normalize_telegram_chat_id
 
-        markdown = frame_markdown(preview.line, body, statusline.plan_markdown(preview.plan))
+        markdown = frame_markdown(preview.lines, body, statusline.plan_markdown(preview.plan))
         payload = {"chat_id": normalize_telegram_chat_id(preview.chat_id), "draft_id": preview.draft_id,
                    "rich_message": {"markdown": markdown}, "can_stop": True, **kwargs}
         try:
@@ -301,7 +306,7 @@ class PreviewMixin:
             return REFUSED
         from .harvested.adapter_module import normalize_telegram_chat_id
 
-        head = "\n".join(part for part in (preview.line, statusline.plan_plain(preview.plan)) if part)
+        head = "\n".join(part for part in (*preview.lines, statusline.plan_plain(preview.plan)) if part)
         text = f"{head}\n\n{rich.plain_source(body)}".strip()
         try:
             # can_stop is Bot API 10.3, newer than python-telegram-bot 22.8: passed as an extra argument.
@@ -326,10 +331,20 @@ class PreviewMixin:
         for preview in targets:
             if preview is None or not preview.live:
                 continue
+            self._new_draft(preview)
             if prompt and (preview.paused or preview.pause_pending):
                 preview.shown_while_paused = True
             if preview.showable:
                 self._spawn(preview, self._reshow_after(preview))
+
+    @staticmethod
+    def _new_draft(preview: Preview) -> None:
+        """The draft on screen was ended by a message: frames go on under a new id. A new id replaces the old
+        draft rather than adding one ("the draft is replaced without animation", sendRichMessageDraft), and a
+        Stop on either still stops the turn."""
+        preview.consumed.add(preview.draft_id)
+        preview.draft_id = secrets.randbits(48) or 1
+        preview.draft_ids.add(preview.draft_id)
 
     async def _reshow_after(self, preview: Preview) -> None:
         await asyncio.sleep(RESHOW_DELAY)
@@ -367,7 +382,9 @@ class PreviewMixin:
         preview.pause_pending = preview.paused = False
         if content != preview.text:
             preview.sealed = [s for s in preview.sealed if rich.prepare_markdown(content).strip().startswith(s)]
-        preview.text, preview.draft_id = content, int(draft_id)
+        preview.text = content
+        if int(draft_id) not in preview.consumed:  # the stream's own draft, unless a message ended it
+            preview.draft_id = int(draft_id)
         preview.draft_ids.add(int(draft_id))
         outcome = await self._push_frame(preview)
         if outcome == REFUSED:

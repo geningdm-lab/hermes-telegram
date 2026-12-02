@@ -74,8 +74,9 @@ def test_the_preview_follows_the_turn_with_the_agents_headline_and_plan_and_no_h
     frames = _calls(rig, user, since, *FRAMES)
     lines = _distinct([_line(f) for f in frames])
     assert lines[0] == "Думаю...", lines
-    assert "Готовлю итог по отчёту · Выполняю" in lines, lines
-    assert "Пишу итог · Выполняю" in lines[lines.index("Готовлю итог по отчёту · Выполняю"):], lines
+    # Owner decision 11: the headline and the live state on two lines, joined by <br>.
+    assert "Готовлю итог по отчёту<br>Выполняю" in lines, lines
+    assert "Пишу итог<br>Выполняю" in lines[lines.index("Готовлю итог по отчёту<br>Выполняю"):], lines
     assert any("- [ ] **Прочитать отчёт**\n- [ ] Написать итог" in _markdown(f) for f in frames), lines
     assert not any("sleep" in _markdown(f) for f in frames), "the command reached the preview"
     assert all(f.params.get("can_stop") is True for f in frames), "a frame without the Stop button"
