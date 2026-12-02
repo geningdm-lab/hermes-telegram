@@ -1,6 +1,6 @@
 # Design: subagent cards
 
-Status: draft for owner review; one question open (Q5). Date: 2026-12-02. A feature of its own, next to the presentation design in [design.md](design.md) and the [Business inbox](business-inbox.md).
+Status: draft for owner review; every open question answered. Date: 2026-12-02. A feature of its own, next to the presentation design in [design.md](design.md) and the [Business inbox](business-inbox.md).
 
 ## Why
 
@@ -168,18 +168,17 @@ Decided by the owner on PR #19, 2026-12-02:
 4. No "accepted" state. The owner replies to a card to ask about its subagent ("я в целом могу просто reply к карточке сделать"). The card carries the subagent's id and keeps its current text in the reply index (row S7).
 5. Cards also for the turns Hermes starts in the chat itself, such as the one with earlier subagents' results ("да").
 6. The bot deletes the line Telegram adds to the chat for each pin; where Telegram refuses, the line stays ("По удалению - да, согласен").
-7. One card per subagent ("Переделывай на карточку на агента"), after weighing it against one card per turn. For it: a card is one unit of work, one task and one `subagent_id`, which a turn's card was not, least of all once a continued subagent brought rows from several turns onto one card; a reply to a card is about one subagent with no guessing; the pinned bar names the task, not a count; a continue or resume simply runs on the same card. Against it, accepted: a call with many subagents puts that many cards and pins into the chat (Q5), the bar shows one pinned card at a time, and there is no summary of all subagents in one place.
+7. One card per subagent ("Переделывай на карточку на агента"), after weighing it against one card per turn. For it: a card is one unit of work, one task and one `subagent_id`, which a turn's card was not, least of all once a continued subagent brought rows from several turns onto one card; a reply to a card is about one subagent with no guessing; the pinned bar names the task, not a count; a continue or resume simply runs on the same card. Against it, accepted: a call with many subagents puts that many cards and pins into the chat (decision 8), the bar shows one pinned card at a time, and there is no summary of all subagents in one place.
+8. No limit on cards: every subagent gets its card, however many one call starts ("Без лимита"). Hermes runs up to 10 children of one call by default, with no upper bound, so one call can bring 10 cards and 10 pins; a cap would leave some subagents unseen, which is the problem this feature exists to solve.
 
 Chosen in this design; the owner may change them on review:
 
-8. A card started by the owner's message replies to it, so the cards of one request sit together; Telegram's list of pinned messages is the overview of running subagents. No separate summary card.
-9. Details are a collapsible block the client opens, not a Details button, so opening it costs no round trip and no edit.
-10. A card shows states, never the subagent's summary: a returned result is Lumi's to check and report.
-11. Pinning follows activity: pinned whenever the card becomes active, unpinned whenever it stops being active, always by message id. The bot never touches other pins.
+9. A card started by the owner's message replies to it, so the cards of one request sit together; Telegram's list of pinned messages is the overview of running subagents. No separate summary card.
+10. Details are a collapsible block the client opens, not a Details button, so opening it costs no round trip and no edit.
+11. A card shows states, never the subagent's summary: a returned result is Lumi's to check and report.
+12. Pinning follows activity: pinned whenever the card becomes active, unpinned whenever it stops being active, always by message id. The bot never touches other pins.
 
-Open, for the owner:
-
-- Q5. Many subagents at once. Hermes runs up to 10 children of one call by default, with no upper bound, so one call can bring 10 cards and 10 pins. The default here is no limit. The alternative is a cap per call (for example 5) above which the rest get no card of their own; that would leave some subagents unseen, which is the problem this feature exists to solve.
+No question is open.
 
 ## Out of scope
 
