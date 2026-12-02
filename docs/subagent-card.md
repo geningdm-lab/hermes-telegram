@@ -1,6 +1,6 @@
 # Design: subagent card
 
-Status: draft for owner review. Date: 2026-12-02. A feature of its own, next to the presentation design in [design.md](design.md) and the [Business inbox](business-inbox.md).
+Status: draft for owner review; Q1 and Q4 answered. Date: 2026-12-02. A feature of its own, next to the presentation design in [design.md](design.md) and the [Business inbox](business-inbox.md).
 
 ## Why
 
@@ -20,9 +20,11 @@ The owner accepted that direction after it was checked against Hermes ("Звуч
 - A row's details (the full task, the role, the current tool, the running time) are in a block the owner opens and closes in the client. Opening it sends nothing to the bot.
 - A Stop button under the card stops all of its running subagents; with several running, each also has a Stop of its own (slice 2).
 - When a subagent ends, its row shows how: done, failed, stopped, stalled, or never started. "Done" means the subagent returned a result. What Lumi makes of it comes, as today, as her own message in the turn Hermes starts with the results.
+- To ask about or act on one subagent, the owner replies to the card. Lumi gets the card as it reads at that moment, with each subagent's id, and works out which one is meant.
+- The card speaks the profile's language, as Hermes' own messages do.
 - No card in groups, channels, scheduled runs or other surfaces.
 
-A mock-up of the shape (the wording is open, Q1):
+A mock-up of the shape, in English:
 
 ```
 Subagents: 2 running, 1 done
@@ -47,8 +49,10 @@ Live, as for the presentation rows: `vtadevbot`, production Telegram, the owner'
 | S7 | Stop all: the card shows the running rows as stopping at once; each ends as stopped; Lumi gets the interrupted results as Hermes delivers them | 2 |
 | S8 | Stop on one row stops that subagent only | 2 |
 | S9 | A second tap on Stop, a tap on a card whose subagents all ended, or a tap by a user the bot does not admit changes nothing and gets a short notice | 2 |
+| S10 | A reply to the card reaches Lumi with the card's text as it read at that moment, each row's subagent id included | 1 |
+| S11 | With the profile's language set to Russian the card is in Russian, with English in English | 1 |
 
-The live run also records what the docs leave open (What Telegram offers): whether the pin leaves a service message, where a pin shows in a private chat's topic, and whether an edit of the card closes a details block the owner opened.
+The live run also records what the docs leave open (What Telegram offers): what the pin's service message looks like in the chat and whether the bot may delete it, where a pin shows in a private chat's topic, and whether an edit of the card closes a details block the owner opened.
 
 ## What exists today
 
@@ -64,6 +68,9 @@ Verified in `hermes-agent@28ef6e4`:
 - Children's progress events reach a platform only during the parent's turn (`gateway/run_turn_progress.py:222`), and this plugin turns tool progress off (`display_overrides`, `hermes_telegram/plugin.py`). After the turn nothing about a background subagent reaches the chat until its result.
 - A gateway shutdown interrupts background units as resumable (`gateway/run_shutdown.py:1686-1689`). Whether a resumed child fires `subagent_start` again is not verified.
 - Plugins register hooks with `ctx.register_hook` (`hermes_cli/plugins_context.py:799`).
+- Hermes' static texts take the profile's language: `HERMES_LANGUAGE` from the profile's `.env`, else `display.language`, else English, resolved per profile home under multiplexing (`agent/i18n.py:1-12,232-262`). A plugin adds its own texts in any language with `ctx.register_locale` (`hermes_cli/plugins_context.py:760`). homelab sets no `display.language` today.
+- A reply to one of the bot's messages carries that message's text to the agent as a reply pointer before the owner's words (`gateway/run_inbound.py:1684-1691`). For a rich message Telegram does not echo the text, so the adapter reads it from the index of sent texts that `_record_sent_text` writes (`plugins/platforms/telegram/adapter.py:1335,6372-6386`); slice 6 already rewrites that entry when it edits a message.
+- `delegate_task` takes `action` `list`, `steer` and `stop` with a `subagent_id`, for the subagents of the calling session (`tools/delegate_tool.py:912-935`, `tools/delegate_tool_registry.py:240-312`).
 
 ## What Telegram offers
 
@@ -74,7 +81,8 @@ From core.telegram.org/bots/api, Bot API 10.5 (2026-11-22), and core.telegram.or
 - `pinChatMessage`: "In private chats and channel direct messages chats, all non-service messages can be pinned." No right is listed for private chats. "Notifications are always disabled in channels and private chats." There is no topic parameter.
 - `unpinChatMessage` without `message_id` unpins "the most recent pinned message (by sending date)", which can be the owner's own. The card is always unpinned by its message id.
 - The FAQ asks a bot to send at most about one message per second per chat; editing has no documented limit. A refusal carries `retry_after`.
-- Not documented: whether a pin in a private chat leaves a service message, how a pin shows in a private chat's topic, and whether an edit keeps a details block open.
+- Not documented: whether a pin in a private chat leaves a service message, whether a bot may delete it, how a pin shows in a private chat's topic, and whether an edit keeps a details block open.
+- Seen live: in the slice 6 run (row X4, 2026-11-26) the bot's pin in the owner's private chat came back to the bot as a `message` update with `pinned_message`, a service message with an id of its own (`acceptance/evidence.py:227`, commit `940594c`). So each pin adds a line to the chat, and the bot learns that line's id.
 
 ## Model
 
@@ -116,7 +124,8 @@ Cases this model decides:
 - A `queued` row whose child is not in the registry after 60 seconds, and whose unit is not running, is `not_started`.
 - When the last row is final, the card is edited once more, its buttons are removed, and it is unpinned by its message id.
 - Cards are kept in `telegram_subagent_cards.json` under the Hermes home, at most 200, the oldest final one dropped first. On start the adapter settles every card still active: a row whose unit has a stored terminal record takes that status, every other unfinished row is `not_started`, and the card is edited and unpinned. A child that Hermes resumes after the restart appears on a new card, if its `subagent_start` fires again (not verified).
-- The card's text: a heading with the counts, then one `<details>` block per row. The block's summary is the state and the task clipped to one line; its body is the full task, the role, the current tool, the model calls and the running time. A task is shown as text, prepared as any rich answer is (rich.py), so the model's words cannot add buttons or markup. More than 20 rows show the first 20 and the count of the rest.
+- The card's text: a heading with the counts, then one `<details>` block per row. The block's summary is the state and the task clipped to one line; its body is the full task, the role, the current tool, the model calls, the running time and the subagent's id. The fixed words come from a language pack the plugin registers for English and Russian (`register_locale`) and are resolved with Hermes' `t()` in the card's profile, so the profile's language picks them; any other language falls back to English, as Hermes' own texts do.
+- The card's current text is written to the index of sent texts when it is sent and on every edit, as slice 6 does for edits. A reply to the card is an ordinary message from the owner: it starts a turn as any message does, and Lumi reads the card as it was at that moment. A subagent's id there is what `delegate_task` takes to list, steer or stop it. A task is shown as text, prepared as any rich answer is (rich.py), so the model's words cannot add buttons or markup. More than 20 rows show the first 20 and the count of the rest.
 - If Telegram refuses the rich card, the card goes as an ordinary message without details blocks, as other rich sends do.
 
 ### Stop (slice 2)
@@ -131,7 +140,7 @@ The plugin starts to depend on four more Hermes names that are not a plugin API:
 
 ## Slices
 
-1. Card and pin: hooks, store, refresh, the rich card with details blocks, pin and unpin, settling after a restart. Rows S1 to S6.
+1. Card and pin: hooks, store, refresh, the rich card with details blocks, pin and unpin, settling after a restart, the reply index and the card's language. Rows S1 to S6, S10, S11.
 2. Stop: Stop all and per-row Stop, their taps and notices. Rows S7 to S9.
 
 ## Decisions and open questions
@@ -141,19 +150,22 @@ Decided by the owner, 2026-12-02:
 1. The card comes from Hermes' delegation lifecycle inside this plugin, not from a skill: it appears however Lumi delegates ("Звучит норм").
 2. The card is pinned automatically while its subagents are active ("давай добавим автоматом пины карточки на время активности сабагента").
 
+Decided by the owner on PR #19, 2026-12-02:
+
+3. The card's language is the profile's ("по языку профиля"). For Lumi to see Russian, her profile needs `display.language: ru` (or `HERMES_LANGUAGE`), which also turns Hermes' own messages to Russian; homelab sets neither today. The plugin's other notices stay in English: this answer covers the card.
+4. No "accepted" state. The owner replies to the card to ask about a subagent, and Lumi works out which one ("я в целом могу просто reply к карточке сделать"). The card therefore carries each subagent's id and keeps its current text in the reply index (row S10).
+
 Chosen in this design; the owner may change them on review:
 
-3. One card per parent turn, not one per subagent, per `delegate_task` call or per topic. Nested subagents get no rows.
-4. Details are collapsible blocks the client opens, not a Details button, so opening them costs no round trip and no edit.
-5. The card shows states, never a subagent's summary: a returned result is Lumi's to check and report.
-6. The bot pins a card once when it sends it and unpins it once at the end, always by message id. It never pins again and never touches other pins.
+5. One card per parent turn, not one per subagent, per `delegate_task` call or per topic. Nested subagents get no rows.
+6. Details are collapsible blocks the client opens, not a Details button, so opening them costs no round trip and no edit.
+7. The card shows states, never a subagent's summary: a returned result is Lumi's to check and report.
+8. The bot pins a card once when it sends it and unpins it once at the end, always by message id. It never pins again and never touches other pins.
 
 Open, for the owner:
 
-- Q1. The card's language: Russian, like Lumi's answers, or English, like the plugin's other notices ("This choice has expired") and Hermes' "Stopped"?
-- Q2. Delegations in turns the owner did not start, for example the turn Hermes starts with earlier results: a card or not? The default here is no, as for the preview.
-- Q3. If a pin leaves a "pinned" service message in the chat, keep it or have the bot delete it? Telegram does not document it for private chats; row S3 shows it.
-- Q4. "Lumi checked and accepted the result" as a state of the card: Hermes has no event for it, and the result's turn names no delegation. The default here is no such state; Lumi's own message is the acceptance.
+- Q2. Delegations in turns the owner did not start. Example: the owner asks for a report; Lumi starts three subagents (card 1). Ten minutes later Hermes starts a turn with their results, with no message from the owner; Lumi finds a gap and starts a fourth subagent to check one source. With no, nothing shows that fourth subagent until Lumi writes. With yes, card 2 appears and is pinned on its own. The same holds for the turns of a goal loop. The default here is no, as for the preview.
+- Q3. The pin's service message: each card adds one line such as "Lumi pinned 'Subagents: 2 running...'" under it (seen in the X4 run), and a tap on the line jumps to the card. Keep it, or have the bot delete it as soon as the update names it? Whether Telegram lets a bot delete that line is undocumented; the live run checks it.
 
 ## Out of scope
 
