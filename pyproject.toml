@@ -22,10 +22,11 @@ dev = [
 
 [tool.uv]
 package = false
-# Mirrors [tool.uv] of hermes-agent@28ef6e4 (pyproject.toml): Hermes resolves only on 3.14 and
-# overrides these pins of its own dependencies. Without them its requirements do not resolve.
-# Update together with the Hermes pin above.
-environments = ["python_version >= '3.14'"]
+# Mirrors the overrides in [tool.uv] of hermes-agent@28ef6e4 (pyproject.toml): Hermes overrides these
+# pins of its own dependencies, and without them its requirements do not resolve. Update together with
+# the Hermes pin above. Hermes also limits resolution to `python_version >= '3.14'` (`environments`),
+# because its requires-python starts at 3.11; requires-python here is 3.14 only, so that marker is
+# always true, uv records it as no limit, and `uv lock --check` would then always ask for a new lock.
 override-dependencies = [
   "pynacl>=1.6,<1.7",
   "cryptography==50.0.2",
