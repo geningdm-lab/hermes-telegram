@@ -20,9 +20,12 @@ class _Child:
 
     def __init__(self) -> None:
         self.interrupts: list[Any] = []
+        self.answered_before: list[bool] = []  # whether the tap was answered when the interrupt came
+        self.query: Any = None
 
     def interrupt(self, message: Any = None) -> None:
         self.interrupts.append(message)
+        self.answered_before.append(bool(self.query and self.query.answers))
 
 
 @pytest.fixture
@@ -51,9 +54,11 @@ async def working(tmp_path):
 _ids = iter(range(1, 10_000))
 
 
-async def _tap(adapter, who: str, message_id: Any, data: str) -> Query:
+async def _tap(adapter, who: str, message_id: Any, data: str, child: Any = None) -> Query:
     query = Query(id=f"q{next(_ids)}", data=data, from_user=user(who), message=message(OWNER, message_id),
                   answers=[], answer_fails=False)
+    if child is not None:
+        child.query = query
     await adapter._handle_callback_query(SimpleNamespace(callback_query=query), None)
     await _quiet(adapter)
     return query
@@ -68,8 +73,9 @@ async def test_a_working_card_shows_stop_and_a_tap_stops_that_subagent(working):
     card = adapter._card_store().get("sa-1")
     (shown,) = [e for e in adapter.bot_stub.of("editMessageText") if e["reply_markup"]["inline_keyboard"]]
     assert shown["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == _stop_data(adapter)
-    query = await _tap(adapter, OWNER, card.message_id, _stop_data(adapter))
+    query = await _tap(adapter, OWNER, card.message_id, _stop_data(adapter), child)
     assert query.answers == ["Stopping"] and len(child.interrupts) == 1
+    assert child.answered_before == [True]  # the tap is answered at once, whatever the interrupt waits for
     assert adapter._card_store().get("sa-1").state is CardState.STOPPING
     last = adapter.bot_stub.of("editMessageText")[-1]
     assert last["reply_markup"] == {"inline_keyboard": []}  # no second Stop while it stops
@@ -133,3 +139,57 @@ async def test_slice_4s_taps_still_reach_the_agent(tmp_path):
     await tap(adapter, KID, message(OWNER, sent["message"]["message_id"]), token)
     assert [e.text for e in adapter.received] == [f'[button] "A" value="a" on message {sent["message"]["message_id"]}']
     await asyncio.sleep(0)
+
+
+def _registry_record(**changes: Any) -> None:
+    from tools.delegate_tool_registry import _active_subagents, _active_subagents_lock
+
+    with _active_subagents_lock:
+        _active_subagents["sa-1"].update(changes)
+
+
+@pytest.mark.parametrize("record, why", [
+    ({"accepting_steer": False}, "its result is being built: Hermes closed its steering"),
+    ({"owner_agent_session_id": "another-conversation"}, "the id now names another conversation's child"),
+])
+async def test_stop_refuses_a_subagent_that_is_no_longer_the_cards_running_one(working, record, why):
+    adapter, child = working
+    _registry_record(**record)
+    card = adapter._card_store().get("sa-1")
+    query = await _tap(adapter, OWNER, card.message_id, _stop_data(adapter))
+    assert query.answers == ["This subagent has finished"] and child.interrupts == [], why
+
+
+async def test_a_tap_after_the_chat_was_routed_to_another_profile_stops_nothing(working):
+    from dataclasses import replace
+
+    adapter, child = working
+    card = adapter._card_store().get("sa-1")
+    adapter._card_store().put(replace(card, profile="family"), T0)
+    assert (await _tap(adapter, OWNER, card.message_id, _stop_data(adapter))).answers == ["This button has expired"]
+    assert child.interrupts == []
+
+
+async def test_a_late_tap_from_an_earlier_run_does_not_stop_the_next_one(working):
+    # continue keeps the subagent id and the card: each run gets its own Stop.
+    adapter, child = working
+    card = adapter._card_store().get("sa-1")
+    first_run = _stop_data(adapter)
+    adapter.card_stopped(StopReport(child_session_id="cs-sa-1", state=CardState.DONE), T0 + 30)
+    adapter.card_started(_report(), None, T0 + 60)
+    adapter.refresh_cards_once(T0 + 70)
+    await _quiet(adapter)
+    assert adapter._card_store().get("sa-1").state is CardState.WORKING and _stop_data(adapter) != first_run
+    assert (await _tap(adapter, OWNER, card.message_id, first_run)).answers == ["This button has expired"]
+    assert child.interrupts == []
+
+
+async def test_a_root_chat_that_takes_no_texts_takes_no_stop(working):
+    # extra.ignore_root_dm with DM topics: the root is a command lobby, for taps as for texts.
+    adapter, child = working
+    adapter.config.extra["ignore_root_dm"] = True
+    adapter._dm_topic_chat_ids = {OWNER}
+    card = adapter._card_store().get("sa-1")
+    assert (await _tap(adapter, OWNER, card.message_id, _stop_data(adapter))).answers == \
+        ["You cannot use these buttons."]
+    assert child.interrupts == []
