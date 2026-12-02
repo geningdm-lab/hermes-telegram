@@ -44,17 +44,17 @@ Live, as for the presentation rows: `vtadevbot`, production Telegram, the owner'
 
 | Row | Behaviour | Slice |
 |---|---|---|
-| S1 | Lumi starts 2 to 3 subagents in the background after the owner's message: one card per subagent in the turn's chat and topic, each a reply to that message with its task as the first line, each changing state with no new message | 1 |
-| S2 | Each card keeps changing after Lumi's answer until its subagent ends, and its final state matches how that subagent ended (done, failed, stopped, stalled) | 1 |
-| S3 | Each card is pinned from its subagent's start to its end, with no notification; the pin's line in the chat is gone (or, where Telegram refuses its deletion, stays); a message the owner pinned before is still pinned afterwards | 1 |
-| S4 | With `delegation.gateway_mode: inline` the cards work during the turn and the preview (design.md, row 6) is still shown | 1 |
-| S5 | A gateway restart while subagents run leaves every card in a final state and not pinned | 1 |
-| S6 | A card's details open and close in the client; nothing reaches the bot | 1 |
-| S7 | A reply to a card reaches Lumi with that card's text as it read at that moment, the subagent's id included | 1 |
-| S8 | With the profile's language set to Russian the cards are in Russian, with English in English | 1 |
-| S9 | In the turn Hermes starts with the results, Lumi starts a new subagent: a new card shows it, pinned. Lumi continues one of the earlier subagents: its existing card runs again and is pinned again, and no other card shows it | 1 |
-| S10 | Stop on a card: the card shows stopping at once and ends as stopped; the other subagents keep running; Lumi gets the interrupted result as Hermes delivers it | 2 |
-| S11 | A second tap on Stop, a tap on a card whose subagent ended, or a tap by a user the bot does not admit changes nothing and gets a short notice | 2 |
+| C1 | Lumi starts 2 to 3 subagents in the background after the owner's message: one card per subagent in the turn's chat and topic, each a reply to that message with its task as the first line, each changing state with no new message | 1 |
+| C2 | Each card keeps changing after Lumi's answer until its subagent ends, and its final state matches how that subagent ended (done, failed, stopped, stalled) | 1 |
+| C3 | Each card is pinned from its subagent's start to its end, with no notification; the pin's line in the chat is gone (or, where Telegram refuses its deletion, stays); a message the owner pinned before is still pinned afterwards | 1 |
+| C4 | With `delegation.gateway_mode: inline` the cards work during the turn and the preview (design.md, row 6) is still shown | 1 |
+| C5 | A gateway restart while subagents run leaves every card in a final state and not pinned | 1 |
+| C6 | A card's details open and close in the client; nothing reaches the bot | 1 |
+| C7 | A reply to a card reaches Lumi with that card's text as it read at that moment, the subagent's id included | 1 |
+| C8 | With the profile's language set to Russian the cards are in Russian, with English in English | 1 |
+| C9 | In the turn Hermes starts with the results, Lumi starts a new subagent: a new card shows it, pinned. Lumi continues one of the earlier subagents: its existing card runs again and is pinned again, and no other card shows it | 1 |
+| C10 | Stop on a card: the card shows stopping at once and ends as stopped; the other subagents keep running; Lumi gets the interrupted result as Hermes delivers it | 2 |
+| C11 | A second tap on Stop, a tap on a card whose subagent ended, or a tap by a user the bot does not admit changes nothing and gets a short notice | 2 |
 
 The live run also records what the docs leave open (What Telegram offers): whether Telegram lets the bot delete the pin's line, which line of a rich card the pinned bar shows, how several pinned cards show in the bar, where a pin shows in a private chat's topic, and whether an edit of a card closes a details block the owner opened.
 
@@ -156,8 +156,8 @@ The plugin starts to depend on more Hermes names that are not a plugin API: `lis
 
 ## Slices
 
-1. Cards and pins: hooks, store, refresh, the rich card with its details block, reply to the owner's message, pin and unpin with the pin's line deleted, continued and resumed subagents on their card, settling after a restart, the reply index and the card's language. Rows S1 to S9.
-2. Stop: the Stop button, its taps and notices. Rows S10 and S11.
+1. Cards and pins: hooks, store, refresh, the rich card with its details block, reply to the owner's message, pin and unpin with the pin's line deleted, continued and resumed subagents on their card, settling after a restart, the reply index and the card's language. Rows C1 to C9.
+2. Stop: the Stop button, its taps and notices. Rows C10 and C11.
 
 ## Decisions and open questions
 
@@ -169,7 +169,7 @@ Decided by the owner, 2026-12-02:
 Decided by the owner on PR #19, 2026-12-02:
 
 3. Cards speak the profile's language ("по языку профиля"). For Lumi to see Russian, her profile needs `display.language: ru` (or `HERMES_LANGUAGE`), which also turns Hermes' own messages to Russian; homelab sets neither today. The plugin's other notices stay in English: this answer covers the cards.
-4. No "accepted" state. The owner replies to a card to ask about its subagent ("я в целом могу просто reply к карточке сделать"). The card carries the subagent's id and keeps its current text in the reply index (row S7).
+4. No "accepted" state. The owner replies to a card to ask about its subagent ("я в целом могу просто reply к карточке сделать"). The card carries the subagent's id and keeps its current text in the reply index (row C7).
 5. Cards also for the turns Hermes starts in the chat itself, such as the one with earlier subagents' results ("да").
 6. The bot deletes the line Telegram adds to the chat for each pin; where Telegram refuses, the line stays ("По удалению - да, согласен").
 7. One card per subagent ("Переделывай на карточку на агента"), after weighing it against one card per turn. For it: a card is one unit of work, one task and one `subagent_id`, which a turn's card was not, least of all once a continued subagent brought rows from several turns onto one card; a reply to a card is about one subagent with no guessing; the pinned bar names the task, not a count; a continue or resume simply runs on the same card. Against it, accepted: a call with many subagents puts that many cards and pins into the chat (decision 8), the bar shows one pinned card at a time, and there is no summary of all subagents in one place.
